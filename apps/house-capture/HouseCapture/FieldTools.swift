@@ -663,6 +663,7 @@ struct FieldToolsOverlay: View {
   @StateObject private var tools: FieldTools
   @State private var pressing = false
   @State private var showingNotes = false
+  @State private var toolsOpen = true
 
   init(controller: CaptureController) {
     self.controller = controller
@@ -675,28 +676,39 @@ struct FieldToolsOverlay: View {
     ZStack {
       if active {
         crosshair
-        HStack {
-          Spacer()
-          VStack(spacing: 14) {
+        HStack(alignment: .top) {
+          VStack(spacing: 10) {
             micButton
-            roundButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Read label", tint: .blue) { tools.readLabel() }
-              .disabled(tools.reading)
-            roundButton("ruler", label: "Level", tint: .teal) { tools.markLevel() }
-            roundButton(tools.tapeStart == nil ? "point.topleft.down.to.point.bottomright.curvepath" : "smallcircle.filled.circle", label: tools.tapeStart == nil ? "Tape" : "Point B", tint: .indigo) { tools.tapeTap() }
-            roundButton("level", label: "Slope", tint: .brown) { tools.showingSlope = true }
-            roundButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Missed spots", tint: .orange) { tools.checkGaps() }
-              .disabled(tools.checking)
-            roundButton("square.and.pencil", label: "Type note", tint: .gray) { tools.typeNote() }
-            Button { showingNotes = true } label: {
-              Text("\(tools.roomNoteCount) note\(tools.roomNoteCount == 1 ? "" : "s")")
-                .font(.caption2.weight(.bold))
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.ultraThinMaterial, in: Capsule())
+            if toolsOpen {
+              VStack(spacing: 2) {
+                toolButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Label") { tools.readLabel() }
+                  .disabled(tools.reading)
+                toolButton("ruler", label: "Level") { tools.markLevel() }
+                toolButton(tools.tapeStart == nil ? "arrow.left.and.right" : "smallcircle.filled.circle", label: tools.tapeStart == nil ? "Tape" : "Point B", on: tools.tapeStart != nil) { tools.tapeTap() }
+                toolButton("level", label: "Slope") { tools.showingSlope = true }
+                toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
+                  .disabled(tools.checking)
+                toolButton("square.and.pencil", label: "Note") { tools.typeNote() }
+                toolButton("list.bullet", label: "\(tools.roomNoteCount) saved") { showingNotes = true }
+              }
+              .padding(.vertical, 6)
+              .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
+              .transition(.opacity.combined(with: .move(edge: .leading)))
+            }
+            Button { toolsOpen.toggle() } label: {
+              Image(systemName: toolsOpen ? "chevron.up" : "wrench.and.screwdriver")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 30)
+                .background(.black.opacity(0.45), in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(toolsOpen ? "Hide tools" : "Show tools")
+            Spacer(minLength: 0)
           }
-          .padding(.trailing, 12)
-          .offset(y: 30)
+          .padding(.leading, 12)
+          .padding(.top, 70)
+          Spacer()
         }
         VStack {
           if tools.listening || !tools.transcript.isEmpty && pressing {
@@ -734,6 +746,7 @@ struct FieldToolsOverlay: View {
       }
     }
     .animation(.easeInOut(duration: 0.2), value: tools.listening)
+    .animation(.easeInOut(duration: 0.2), value: toolsOpen)
     .sheet(item: $tools.draft) { draft in
       NoteDraftSheet(draft: draft, context: tools.context, onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
         .presentationDetents([.medium, .large])
@@ -766,9 +779,9 @@ struct FieldToolsOverlay: View {
   private var micButton: some View {
     VStack(spacing: 3) {
       Image(systemName: tools.listening ? "waveform" : "mic.fill")
-        .font(.title2.weight(.semibold))
+        .font(.title3.weight(.semibold))
         .foregroundStyle(.white)
-        .frame(width: 60, height: 60)
+        .frame(width: 52, height: 52)
         .background(tools.listening ? Color.red : Color.red.opacity(0.8), in: Circle())
         .scaleEffect(pressing ? 1.15 : 1)
         .gesture(
@@ -784,21 +797,22 @@ struct FieldToolsOverlay: View {
               tools.stopListening()
             }
         )
-      Text("Hold & talk").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 2)
+      Text("Hold to talk").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 2)
     }
     .accessibilityLabel("Voice note: hold and say the measurement")
   }
 
-  private func roundButton(_ symbol: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
+  private func toolButton(_ symbol: String, label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      VStack(spacing: 3) {
+      VStack(spacing: 1) {
         Image(systemName: symbol)
-          .font(.title3.weight(.semibold))
-          .foregroundStyle(.white)
-          .frame(width: 50, height: 50)
-          .background(tint.opacity(0.85), in: Circle())
-        Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 2)
+          .font(.system(size: 17, weight: .semibold))
+          .frame(width: 30, height: 24)
+        Text(label).font(.system(size: 8, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
       }
+      .foregroundStyle(on ? Color.yellow : .white)
+      .frame(width: 54, height: 42)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityLabel(label)

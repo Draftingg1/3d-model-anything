@@ -47,7 +47,7 @@ struct HouseScreen: View {
           Menu {
             Button("Share whole house", systemImage: "square.and.arrow.up") { share(house.url, name: house.name) }
             NavigationLink("Preview house in 3D") { HousePreviews.house(house) }
-          } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("House options")
+          } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Site options")
         }
       }
     }
@@ -117,7 +117,7 @@ struct HouseScreen: View {
           VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "viewfinder").font(.system(size: 42, weight: .ultraLight)).foregroundStyle(Fieldwork.orange)
             Text("Every room starts here.").font(.title2.bold())
-            Text("Scan a room to save its shape, details and photos. Add the rest of your house whenever you're ready.")
+            Text("Scan a room to save its shape, details and photos. Add the rest of the site whenever you're ready.")
               .foregroundStyle(Fieldwork.secondary)
           }.padding(.vertical, 40)
         }

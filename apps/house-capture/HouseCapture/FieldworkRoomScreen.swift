@@ -99,7 +99,7 @@ struct FieldworkRoomScreen: View {
       Button("Delete room", role: .destructive) {
         perform { try HouseProject.moveRoomToTrash(houseID: houseID, roomID: roomID) }
       }
-    } message: { Text("You can restore this room and its scans from the house's Recently Deleted section.") }
+    } message: { Text("You can restore this room and its scans from the site's Recently Deleted section.") }
     .confirmationDialog("Move this scan to Recently Deleted?", isPresented: Binding(get: { deletingScan != nil }, set: { if !$0 { deletingScan = nil } }), titleVisibility: .visible) {
       Button("Delete scan", role: .destructive) {
         if let ref = deletingScan { perform { try HouseProject.deleteScan(houseID: houseID, roomID: roomID, ref: ref) } }

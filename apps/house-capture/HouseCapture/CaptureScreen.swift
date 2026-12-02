@@ -173,7 +173,7 @@ struct CaptureScreen: View {
       if controller.sessionNeedsRestart {
         panel {
           Label("Scan ended", systemImage: "exclamationmark.triangle.fill").font(.headline)
-          Text("The phone lost its position. The available room data has been saved. Finish this session, then start a new capture from the house screen.")
+          Text("The phone lost its position. The available room data has been saved. Finish this session, then start a new capture from the site screen.")
             .font(.subheadline)
           roomList
           Button("Finish and keep saved rooms") { Task { await controller.finishSession() } }
@@ -378,7 +378,7 @@ struct CaptureScreen: View {
         AlignmentBadge(alignment: controller.alignment)
         Text(controller.mapSummary ?? "Map not saved").font(.caption).foregroundStyle(.secondary)
       }
-      Text("Come back any time and tap **Scan a room**, or open a saved room and choose **Continue scanning from this room**. Share from the house screen (AirDrop the .zip to your Mac).")
+      Text("Come back any time and tap **Scan a room**, or open a saved room and choose **Continue scanning from this room**. Share from the site screen (send the .zip to the office).")
         .font(.footnote)
         .foregroundStyle(.secondary)
       Button("Close", action: onClose).buttonStyle(.borderedProminent)

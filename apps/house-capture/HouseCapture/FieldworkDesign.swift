@@ -4,12 +4,12 @@ import simd
 
 /// Fieldwork: paper, ink, ruled sections and one purposeful accent.
 enum Fieldwork {
-  static let paper = Color(red: 0.965, green: 0.951, blue: 0.922)
-  static let ink = Color(red: 0.12, green: 0.13, blue: 0.12)
-  static let secondary = Color(red: 0.39, green: 0.39, blue: 0.36)
-  static let orange = Color(red: 0.76, green: 0.28, blue: 0.12)
-  static let rule = Color(red: 0.81, green: 0.79, blue: 0.75)
-  static let uiPaper = UIColor(red: 0.965, green: 0.951, blue: 0.922, alpha: 1)
+  static let paper = Color(red: 0.965, green: 0.972, blue: 0.984)
+  static let ink = Color(red: 0.10, green: 0.13, blue: 0.18)
+  static let secondary = Color(red: 0.37, green: 0.41, blue: 0.47)
+  static let orange = Color(red: 0.196, green: 0.341, blue: 0.549) // Clarity blue (name kept for the scan code)
+  static let rule = Color(red: 0.80, green: 0.83, blue: 0.87)
+  static let uiPaper = UIColor(red: 0.965, green: 0.972, blue: 0.984, alpha: 1)
 }
 
 struct FieldworkButtonStyle: ButtonStyle {

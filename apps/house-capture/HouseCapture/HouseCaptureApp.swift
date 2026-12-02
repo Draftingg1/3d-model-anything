@@ -55,7 +55,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 18) {
               Image(systemName: "house.lodge").font(.system(size: 64, weight: .ultraLight)).foregroundStyle(Fieldwork.orange)
               Text("Start with a space you know.").font(.title2.bold())
-              Text("Create a house, then scan your first room. Your scans and photos stay saved on this iPhone.")
+              Text("Create a site, then scan your first room. Your scans and photos stay saved on this iPhone.")
                 .foregroundStyle(Fieldwork.secondary)
             }.padding(.vertical, 40)
           }
@@ -63,7 +63,7 @@ struct HomeView: View {
             NavigationLink(value: house.id) {
               VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                  FieldworkEyebrow(text: String(format: "%02d / HOUSE", number + 1))
+                  FieldworkEyebrow(text: String(format: "%02d / SITE", number + 1))
                   Spacer()
                   Image(systemName: "arrow.up.right").foregroundStyle(Fieldwork.orange)
                 }
@@ -74,7 +74,7 @@ struct HomeView: View {
               }.padding(.vertical, 24).contentShape(Rectangle())
             }.buttonStyle(.plain)
             .contextMenu {
-              Button("Delete house", systemImage: "trash", role: .destructive) { deleting = house }
+              Button("Delete site", systemImage: "trash", role: .destructive) { deleting = house }
             }
             FieldworkRule()
           }
@@ -105,7 +105,7 @@ struct HomeView: View {
       .navigationTitle("").navigationBarTitleDisplayMode(.inline)
       .safeAreaInset(edge: .bottom) {
         Button {
-          newName = houses.isEmpty ? "Our house" : ""
+          newName = houses.isEmpty ? "" : ""
           naming = true
         } label: { Label("New site", systemImage: "plus") }
           .buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
@@ -132,8 +132,8 @@ struct HomeView: View {
       } message: {
         Text("Then scan your first room. You can add more rooms later.")
       }
-      .confirmationDialog("Delete \(deleting?.name ?? "house")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-        Button("Delete house and all its scans", role: .destructive) {
+      .confirmationDialog("Delete \(deleting?.name ?? "site")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+        Button("Delete site and all its scans", role: .destructive) {
           if let h = deleting {
             do { try h.delete() } catch { self.error = error.localizedDescription }
           }
@@ -141,7 +141,7 @@ struct HomeView: View {
           reload()
         }
       } message: {
-        Text("This removes every session, photo and mesh of this house from the phone.")
+        Text("This removes every session, photo and mesh of this site from the phone.")
       }
       .fullScreenCover(item: $capture, onDismiss: captureClosed) { controller in
         CaptureScreen(controller: controller) { capture = nil }
@@ -176,7 +176,7 @@ struct HomeView: View {
       defer { working = false }
       do {
         try await CaptureReadiness.prepare()
-        var house = try HouseProject.create(name: name.isEmpty ? "House" : name)
+        var house = try HouseProject.create(name: name.isEmpty ? "Site" : name)
         let zone = house.addZone(named: "Area 1")
         try house.save()
         reload()
