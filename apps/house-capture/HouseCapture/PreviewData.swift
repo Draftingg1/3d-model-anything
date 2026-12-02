@@ -164,7 +164,7 @@ struct PreviewSource {
     for f in files where f.transform.count == 16 && f.intrinsics.count == 9 {
       let url = session.folder.appendingPathComponent(f.file)
       let blur = (f.blurPixels ?? 0) * 1920 / Float(max(1, f.width))
-      let sharp: Float = blur <= 1.5 ? 1 : max(0.35, 1 - (blur - 1.5) / 6)
+      let sharp: Float = blur <= 1.0 ? 1 : max(0.2, 1 - (blur - 1.0) / 4) // blurred photos lose the contest sooner
       var gain: Float = 1
       if let median, let iso = f.camera?.iso, let shutter = f.camera?.shutter, iso > 0, shutter > 0 {
         gain = max(0.5, min(2, median / (iso * Float(shutter))))

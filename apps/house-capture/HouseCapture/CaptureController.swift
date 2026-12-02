@@ -98,6 +98,11 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   /// coverage of the current room + where to look next
   @Published private(set) var stats = CoverageEngine.Stats()
   @Published private(set) var hint: CoverageEngine.Hint = .none
+  /// on-site coaching for sharper scans: "Slow down" when the camera motion would blur photos,
+  /// "Move closer" when the LiDAR surface at the crosshair is far (its detail drops quickly past ~2.5 m)
+  @Published private(set) var coaching: String?
+  private var blurHistory: [Float] = []
+  private var lastCoachAt: TimeInterval = 0
   @Published private(set) var meshReady = false
   /// photos, depth recording and coverage updates stopped (tracking keeps running)
   @Published private(set) var paused = false
@@ -686,6 +691,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     lastProgressPercent = 0
     roomPhotoCount = 0
     hint = .none
+    coaching = nil
+    blurHistory = []
     engine.setRoom(nil)
     scanView.showRoom(nil)
     phase = .scanning
@@ -1349,6 +1356,30 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
 
     }
     if let blur = lastBlur { autoPhoto(frame, blur: blur) }
+    updateCoaching(frame, now: CACurrentMediaTime())
+  }
+
+  private func updateCoaching(_ frame: ARFrame, now: TimeInterval) {
+    if let b = lastBlur, b.isFinite { blurHistory.append(b); if blurHistory.count > 20 { blurHistory.removeFirst() } }
+    guard now - lastCoachAt > 0.5 else { return }
+    lastCoachAt = now
+    var text: String?
+    if blurHistory.count >= 10, blurHistory.suffix(10).filter({ $0 > Self.acceptableBlur * 0.7 }).count >= 6 {
+      text = "Slow down: photos are blurring"
+    } else if let depth = frame.sceneDepth?.depthMap {
+      // distance at the middle of the frame
+      CVPixelBufferLockBaseAddress(depth, .readOnly)
+      let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+      if let base = CVPixelBufferGetBaseAddress(depth) {
+        let row = CVPixelBufferGetBytesPerRow(depth) / MemoryLayout<Float32>.size
+        let p = base.assumingMemoryBound(to: Float32.self)
+        var sum: Float = 0, n: Float = 0
+        for dy in -3...3 { for dx in -3...3 { let v = p[(h / 2 + dy) * row + w / 2 + dx]; if v.isFinite, v > 0 { sum += v; n += 1 } } }
+        if n > 10 { let d = sum / n; if d > 2.8 { text = String(format: "Move closer: surface is %.1f m away (aim for 1–2 m)", d) } }
+      }
+      CVPixelBufferUnlockBaseAddress(depth, .readOnly)
+    }
+    if text != coaching { coaching = text }
   }
 
   /// How far the image smears during this frame's exposure, in pixels: rotation

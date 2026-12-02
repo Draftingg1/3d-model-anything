@@ -51,6 +51,15 @@ struct CaptureScreen: View {
           .padding(.horizontal)
           .accessibilityElement(children: .combine)
         }
+        if scanning, let coach = controller.coaching {
+          Label(coach, systemImage: coach.hasPrefix("Slow") ? "tortoise.fill" : "arrow.down.forward.and.arrow.up.backward")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(10)
+            .background(Color(red: 0.196, green: 0.341, blue: 0.549).opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal)
+            .transition(.opacity)
+        }
         if let warning = controller.lastWarning {
           Text(warning)
             .font(.footnote)

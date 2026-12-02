@@ -25,8 +25,8 @@ enum VertexColorBaker {
 
   private static let chunkSize = 1024
   private static let thumbMax = 512
-  private static let zWidth = 192
-  private static let maxDistance: Float = 6
+  private static let zWidth = 384 // finer occlusion test: fewer photos bleeding through edges
+  private static let maxDistance: Float = 4.5 // further than this the photo pixels are too coarse to help
 
   /// `progress(fraction, colorsSoFar)`: colors are included about twice a second so the mesh can paint
   /// itself in. Called on the baking thread. Returns nil when cancelled.
@@ -239,8 +239,9 @@ enum VertexColorBaker {
         let distance = simd_length(toCamera), normalLength = simd_length(normal)
         let facing: Float = normalLength > 1e-6 ? simd_dot(normal / normalLength, toCamera / distance) : 0.5
         if !facing.isFinite || facing <= 0.12 { continue }
-        let quality = w.fx * facing / max(0.15, distance) * w.sharpness * (0.1 + 0.9 * minEdge)
-        if quality > scores[f] * 1.12 {
+        // prefer close, square-on, sharp photos; distance counts twice so a 1 m photo beats a 2 m one 4:1
+        let quality = w.fx * facing * facing / max(0.15, distance * distance) * w.sharpness * (0.1 + 0.9 * minEdge)
+        if quality > scores[f] * 1.25 {
           scores[f] = quality
           winners[f] = photoIndex
         }

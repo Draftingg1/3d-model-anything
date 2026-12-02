@@ -264,7 +264,8 @@ final class PreviewModel: ObservableObject {
             Task.detached(priority: .utility) { try? mesh.saveColors(rgba) }
           }
         }
-        let pixelBudget = 48_000_000 / max(1, assets.count)
+        // iPhone 15 Pro and later have the memory for sharp textures; older phones keep the lighter budget
+        let pixelBudget = (ProcessInfo.processInfo.physicalMemory >= 7_000_000_000 ? 160_000_000 : 48_000_000) / max(1, assets.count)
         bakeLabel = "Adding photo detail to \(asset.room.name)"
         let mesh = asset.mesh, inside = asset.inside, outside = asset.outside
         let result = await Task.detached(priority: .utility) {
