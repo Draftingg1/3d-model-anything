@@ -153,7 +153,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   let bundle: ScanBundle
   private(set) var house: HouseProject
   private var capturedRooms: [CapturedRoom] = []
-  private var liveRoom: CapturedRoom?
+  private(set) var liveRoom: CapturedRoom?
   private var lastRoomToEngine: TimeInterval = 0
   private var photos: [PhotoRecord] = []
   private var photoViews: [(room: Int, view: PhotoView)] = []
