@@ -124,6 +124,18 @@ struct SurfaceBox {
 
 // MARK: - Controller
 
+/// Tape and Opening: while one is switched on, the big camera button marks the points instead of taking a photo
+@MainActor
+final class PointMode: ObservableObject {
+  enum Tool { case tape, opening }
+  static let shared = PointMode()
+  @Published var armed: Tool?
+  /// set point A / B (or corner 1 / 2) where the crosshair points
+  var onShutter: (() -> Void)?
+  /// "Set point A", "Set point B"…
+  @Published var shutterLabel = ""
+}
+
 @MainActor
 final class FieldTools: ObservableObject {
   struct Shot {
@@ -193,6 +205,36 @@ final class FieldTools: ObservableObject {
     notes = FieldNotesFile.load(controller.bundle)
     context = SiteIO.contextNames(controller.house.url)
     refreshToMeasure()
+    PointMode.shared.armed = nil
+    PointMode.shared.onShutter = { [weak self] in self?.shutterPressed() }
+  }
+
+  // MARK: camera button as the point button
+
+  func armTape() {
+    guard draft == nil, !listening else { return }
+    if PointMode.shared.armed == .tape { cancelTape(); return }
+    cancelOpening()
+    PointMode.shared.armed = .tape
+    PointMode.shared.shutterLabel = "Point A"
+    liveTape = "Tape: aim at point A and press the camera button."
+  }
+
+  func armOpening() {
+    guard draft == nil, !listening else { return }
+    if PointMode.shared.armed == .opening { cancelOpening(); return }
+    cancelTape()
+    PointMode.shared.armed = .opening
+    PointMode.shared.shutterLabel = "Corner 1"
+    liveOpen = "Opening: aim at one corner and press the camera button."
+  }
+
+  private func shutterPressed() {
+    switch PointMode.shared.armed {
+    case .tape: tapeTap()
+    case .opening: openingTap()
+    case nil: break
+    }
   }
 
   func refreshToMeasure() {
@@ -360,13 +402,14 @@ final class FieldTools: ObservableObject {
     guard draft == nil, !listening else { return }
     if openStart != nil { cancelOpening() }
     guard let snap = snapshot()?.0, let p = snap.position else {
-      show("Aim the crosshair at a surface the LiDAR can see, then tap Tape.")
+      show("Aim the crosshair at a surface the LiDAR can see, then press the camera button.")
       return
     }
     guard let a = tapeStart else {
       tapeStart = p
       tapeShot = snap
-      liveTape = "Point A set. Aim at point B and tap Tape."
+      liveTape = "Point A set. Aim at point B and press the camera button."
+      PointMode.shared.shutterLabel = "Point B"
       tapeTask?.cancel()
       tapeTask = Task { [weak self] in
         while !Task.isCancelled {
@@ -399,13 +442,14 @@ final class FieldTools: ObservableObject {
     guard draft == nil, !listening else { return }
     if tapeStart != nil { cancelTape() }
     guard let snap = snapshot()?.0, let p = snap.position else {
-      show("Aim the crosshair at a corner of the opening (on the wall face), then tap Opening.")
+      show("Aim the crosshair at a corner of the opening (on the wall face), then press the camera button.")
       return
     }
     guard let a = openStart else {
       openStart = p
       openShot = snap
-      liveOpen = "Corner 1 set. Aim at the opposite corner and tap Opening."
+      liveOpen = "Corner 1 set. Aim at the opposite corner and press the camera button."
+      PointMode.shared.shutterLabel = "Corner 2"
       openTask?.cancel()
       openTask = Task { [weak self] in
         while !Task.isCancelled {
@@ -452,6 +496,7 @@ final class FieldTools: ObservableObject {
     openStart = nil
     openShot = nil
     liveOpen = nil
+    if PointMode.shared.armed == .opening { PointMode.shared.armed = nil }
   }
 
   func cancelTape() {
@@ -460,6 +505,7 @@ final class FieldTools: ObservableObject {
     tapeStart = nil
     tapeShot = nil
     liveTape = nil
+    if PointMode.shared.armed == .tape { PointMode.shared.armed = nil }
   }
 
   // MARK: spirit level
@@ -757,6 +803,7 @@ struct FieldToolsOverlay: View {
   @State private var pressing = false
   @State private var showingNotes = false
   @State private var toolsOpen = true
+  @ObservedObject private var pointMode = PointMode.shared
 
   init(controller: CaptureController) {
     self.controller = controller
@@ -777,9 +824,9 @@ struct FieldToolsOverlay: View {
                 toolButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Label") { tools.readLabel() }
                   .disabled(tools.reading)
                 toolButton("ruler", label: "Level") { tools.markLevel() }
-                toolButton(tools.tapeStart == nil ? "arrow.left.and.right" : "smallcircle.filled.circle", label: tools.tapeStart == nil ? "Tape" : "Point B", on: tools.tapeStart != nil) { tools.tapeTap() }
+                toolButton("arrow.left.and.right", label: "Tape", on: pointMode.armed == .tape) { tools.armTape() }
                 toolButton("level", label: "Slope") { tools.showingSlope = true }
-                toolButton(tools.openStart == nil ? "rectangle.dashed" : "smallcircle.filled.circle", label: tools.openStart == nil ? "Opening" : "Corner 2", on: tools.openStart != nil) { tools.openingTap() }
+                toolButton("rectangle.dashed", label: "Opening", on: pointMode.armed == .opening) { tools.armOpening() }
                 toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
                   .disabled(tools.checking)
                 toolButton("square.and.pencil", label: "Note") { tools.typeNote() }

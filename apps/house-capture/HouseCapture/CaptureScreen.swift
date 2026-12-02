@@ -9,6 +9,7 @@ struct CaptureScreen: View {
   @State private var reviewing = false
   @State private var confirmClose = false
   @State private var unmeasured: [ToMeasure] = []
+  @ObservedObject private var pointMode = PointMode.shared
   @FocusState private var nameFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
@@ -357,16 +358,28 @@ struct CaptureScreen: View {
   }
 
   private var shutter: some View {
-    Button(action: controller.takePhoto) {
-      Image(systemName: "camera.fill")
-        .font(.title2)
+    Button {
+      if pointMode.armed != nil { pointMode.onShutter?() } else { controller.takePhoto() }
+    } label: {
+      if pointMode.armed != nil {
+        VStack(spacing: 0) {
+          Image(systemName: "scope").font(.title2)
+          Text(pointMode.shutterLabel).font(.system(size: 9, weight: .bold))
+        }
         .frame(width: 60, height: 60)
-        .background(.white, in: Circle())
+        .background(Color.yellow, in: Circle())
         .foregroundStyle(.black)
+      } else {
+        Image(systemName: "camera.fill")
+          .font(.title2)
+          .frame(width: 60, height: 60)
+          .background(.white, in: Circle())
+          .foregroundStyle(.black)
+      }
     }
-    .disabled(!controller.canTakePhoto)
-    .opacity(controller.canTakePhoto ? 1 : 0.4)
-    .accessibilityLabel("Take reference photo")
+    .disabled(pointMode.armed == nil && !controller.canTakePhoto)
+    .opacity(pointMode.armed != nil || controller.canTakePhoto ? 1 : 0.4)
+    .accessibilityLabel(pointMode.armed != nil ? "Set \(pointMode.shutterLabel)" : "Take reference photo")
   }
 
   private func tip(_ text: String) -> some View {
