@@ -17,6 +17,28 @@ final class ScanView: NSObject, ARSCNViewDelegate {
   private var waiting: [UUID: CoverageEngine.AnchorMesh] = [:]
   private let outline = SCNNode()
   private var lastOutline: CFTimeInterval = 0
+  /// the phone's own 1.2 cm fused mesh (DepthFusion), one node per 38 cm chunk
+  private let fusionRoot = SCNNode()
+  private var fusionChunks: [Int64: SCNNode] = [:]
+  private let fusionMaterial: SCNMaterial = {
+    let m = SCNMaterial()
+    m.lightingModel = .blinn
+    m.diffuse.contents = UIColor(white: 0.82, alpha: 1)
+    m.specular.contents = UIColor(white: 0.25, alpha: 1)
+    m.transparency = 0.62
+    m.blendMode = .alpha
+    m.isDoubleSided = true
+    m.writesToDepthBuffer = true
+    m.readsFromDepthBuffer = true
+    return m
+  }()
+  /// Fine mesh on: the fused mesh is drawn and ARKit's red/green coverage mesh is hidden
+  var fineMesh = true {
+    didSet {
+      fusionRoot.isHidden = !fineMesh
+      for n in nodes.values { n.isHidden = fineMesh }
+    }
+  }
 
   /// Red facets need photos; green facets have good photo coverage.
   /// Keep the camera visible through the fill and trace the actual LiDAR triangles on top.
@@ -104,6 +126,13 @@ final class ScanView: NSObject, ARSCNViewDelegate {
     view.scene.rootNode.addChildNode(ghost)
     ghostEdges.renderingOrder = -4
     ghost.addChildNode(ghostEdges)
+    fusionRoot.renderingOrder = -2
+    view.scene.rootNode.addChildNode(fusionRoot)
+    let light = SCNNode(); light.light = SCNLight(); light.light?.type = .directional; light.light?.intensity = 900
+    light.eulerAngles = SCNVector3(-0.9, 0.4, 0)
+    fusionRoot.addChildNode(light)
+    let fill = SCNNode(); fill.light = SCNLight(); fill.light?.type = .ambient; fill.light?.intensity = 450
+    fusionRoot.addChildNode(fill)
     engine.onMeshes = { [weak self] meshes in self?.apply(meshes) }
   }
 
@@ -212,6 +241,7 @@ final class ScanView: NSObject, ARSCNViewDelegate {
     let node = SCNNode()
     let id = mesh.identifier
     Task { @MainActor in
+      node.isHidden = self.fineMesh
       self.nodes[id] = node
       if let m = self.waiting.removeValue(forKey: id) { self.apply([m]) }
     }
@@ -231,6 +261,26 @@ final class ScanView: NSObject, ARSCNViewDelegate {
       self.nodes[id] = nil
       self.waiting[id] = nil
     }
+  }
+
+  // MARK: fused mesh
+
+  func setFusionChunk(_ key: Int64, _ geometry: SCNGeometry?) {
+    if let geometry {
+      geometry.materials = [fusionMaterial]
+      if let n = fusionChunks[key] { n.geometry = geometry } else {
+        let n = SCNNode(geometry: geometry)
+        fusionChunks[key] = n
+        fusionRoot.addChildNode(n)
+      }
+    } else if let n = fusionChunks.removeValue(forKey: key) {
+      n.removeFromParentNode()
+    }
+  }
+
+  func clearFusion() {
+    for n in fusionChunks.values { n.removeFromParentNode() }
+    fusionChunks.removeAll()
   }
 
   // MARK: geometry
