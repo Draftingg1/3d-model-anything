@@ -17,6 +17,7 @@ struct CaptureScreen: View {
   var body: some View {
     ZStack {
       ARViewContainer(view: controller.scanView.view).ignoresSafeArea()
+      FieldToolsOverlay(controller: controller)
 
       VStack {
         topBar
