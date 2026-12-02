@@ -1,0 +1,799 @@
+import ARKit
+import AVFoundation
+import CoreImage
+import ImageIO
+import Metal
+import RoomPlan
+import Speech
+import SwiftUI
+import Vision
+
+// Clarity field tools, added on top of House Capture:
+//  • Voice tape notes: hold the mic, say "flange to flange 620", the note is pinned where the
+//    crosshair points (LiDAR hit) together with a photo.
+//  • Label reader: reads pump / motor / valve nameplates and markings (on-device text recognition).
+//  • Missed-spot check: lists the parts of each wall the LiDAR hasn't seen yet, before you finish.
+// Notes are saved to notes/notes.json in the session and travel with "Share room (.zip)".
+
+// MARK: - Saved notes
+
+struct FieldNote: Codable, Identifiable, Equatable {
+  enum Kind: String, Codable { case voice, label, text }
+  var id: String
+  var kind: Kind
+  var text: String
+  /// room index in the session (same as photos.json "room")
+  var room: Int
+  var roomName: String
+  /// ARKit world point (metres) the crosshair pointed at, if the LiDAR found a surface there
+  var position: [Float]?
+  /// camera-to-world transform when the note was taken, column-major (like photos.json)
+  var camera: [Float]
+  /// camera intrinsics, column-major
+  var intrinsics: [Float]?
+  /// notes/note-<id>.jpg, camera sensor orientation (like the scan photos)
+  var photo: String?
+  var width: Int?
+  var height: Int?
+  var createdAt: Date
+}
+
+enum FieldNotesFile {
+  static let path = "notes/notes.json"
+
+  static func load(_ bundle: ScanBundle) -> [FieldNote] {
+    guard let data = try? Data(contentsOf: bundle.file(path)) else { return [] }
+    let d = JSONDecoder()
+    d.dateDecodingStrategy = .iso8601
+    return (try? d.decode([FieldNote].self, from: data)) ?? []
+  }
+
+  static func save(_ notes: [FieldNote], in bundle: ScanBundle) throws {
+    let url = bundle.file(path)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let e = JSONEncoder()
+    e.outputFormatting = [.prettyPrinted, .sortedKeys]
+    e.dateEncodingStrategy = .iso8601
+    try e.encode(notes).write(to: url, options: .atomic)
+  }
+
+  /// only our own file names: imported bundles are untrusted
+  static func isSafePhotoPath(_ p: String) -> Bool {
+    p.hasPrefix("notes/note-") && p.hasSuffix(".jpg") && !p.contains("..") && p.split(separator: "/").count == 2
+  }
+}
+
+extension ScanBundle {
+  /// Copies one room's field notes (and their photos) into an exported room bundle.
+  func exportNotes(room index: Int, to output: ScanBundle) throws {
+    let notes = FieldNotesFile.load(self).filter { $0.room == index }
+    guard !notes.isEmpty else { return }
+    let fm = FileManager.default
+    var kept: [FieldNote] = []
+    for var n in notes {
+      if let p = n.photo {
+        if FieldNotesFile.isSafePhotoPath(p), fm.fileExists(atPath: file(p).path) {
+          let target = output.file(p)
+          try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+          if !fm.fileExists(atPath: target.path) { try fm.copyItem(at: file(p), to: target) }
+        } else {
+          n.photo = nil
+        }
+      }
+      kept.append(n)
+    }
+    try FieldNotesFile.save(kept, in: output)
+  }
+}
+
+// MARK: - Missed-spot report
+
+struct GapReport: Identifiable {
+  struct Wall: Identifiable {
+    let id = UUID()
+    var title: String
+    var percent: Int
+    var missing: [String]
+  }
+  let id = UUID()
+  var walls: [Wall]
+  var notes: [String]
+  var summary: String
+}
+
+/// A RoomPlan surface reduced to what the gap check needs (safe to hand to a background task)
+struct SurfaceBox {
+  var transform: simd_float4x4
+  var size: SIMD3<Float>
+}
+
+// MARK: - Controller
+
+@MainActor
+final class FieldTools: ObservableObject {
+  struct Shot {
+    var camera: simd_float4x4
+    var intrinsics: simd_float3x3
+    var position: SIMD3<Float>?
+    var jpeg: Data?
+    var width: Int
+    var height: Int
+  }
+
+  struct Draft: Identifiable {
+    let id = UUID()
+    var kind: FieldNote.Kind
+    var text: String
+    var lines: [String] = []
+    var shot: Shot?
+  }
+
+  @Published private(set) var notes: [FieldNote] = []
+  @Published private(set) var listening = false
+  @Published private(set) var transcript = ""
+  @Published var draft: Draft?
+  @Published private(set) var reading = false
+  @Published private(set) var checking = false
+  @Published var gapReport: GapReport?
+  @Published var message: String?
+
+  private weak var controller: CaptureController?
+  private let speech: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "en-ZA")) ?? SFSpeechRecognizer()
+  private let audio = AVAudioEngine()
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var task: SFSpeechRecognitionTask?
+  private var pendingShot: Shot?
+  private var wantsListening = false
+  private var awaitingFinal = false
+  private var messageTask: Task<Void, Never>?
+  private static let ci = CIContext()
+
+  init(controller: CaptureController) {
+    self.controller = controller
+    notes = FieldNotesFile.load(controller.bundle)
+  }
+
+  var roomNoteCount: Int {
+    guard let c = controller else { return 0 }
+    return notes.filter { $0.room == c.rooms.count }.count
+  }
+
+  // MARK: snapshot (crosshair hit + photo)
+
+  private func snapshot(keepBuffer: Bool = false) -> (Shot, CVPixelBuffer?)? {
+    guard let c = controller, let frame = c.arSession.currentFrame else { return nil }
+    var position: SIMD3<Float>?
+    let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
+    if let hit = c.arSession.raycast(query).first {
+      let t = hit.worldTransform.columns.3
+      position = SIMD3(t.x, t.y, t.z)
+    }
+    let buffer = frame.capturedImage
+    let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+    var jpeg: Data?
+    if let space = CGColorSpace(name: CGColorSpace.sRGB) {
+      jpeg = Self.ci.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer), colorSpace: space,
+                                        options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.85])
+    }
+    let shot = Shot(camera: frame.camera.transform, intrinsics: frame.camera.intrinsics, position: position, jpeg: jpeg, width: w, height: h)
+    return (shot, keepBuffer ? buffer : nil)
+  }
+
+  // MARK: voice notes
+
+  func startListening() {
+    guard !listening, draft == nil else { return }
+    wantsListening = true
+    pendingShot = snapshot()?.0
+    Task {
+      guard await Self.permissions() else {
+        show("Voice notes need the microphone and speech recognition. Allow both in Settings › 3D Model Anything.")
+        wantsListening = false
+        return
+      }
+      guard wantsListening else { return } // released before permission came back
+      do { try beginAudio() } catch {
+        show("Microphone unavailable: \(error.localizedDescription)")
+        stopAudio()
+      }
+    }
+  }
+
+  func stopListening() {
+    wantsListening = false
+    guard listening else { return }
+    stopAudio()
+    awaitingFinal = true
+    // the final transcript normally arrives within a second of releasing the button
+    Task {
+      try? await Task.sleep(for: .seconds(1.5))
+      if awaitingFinal { finishVoiceDraft() }
+    }
+  }
+
+  private static func permissions() async -> Bool {
+    let speechOK: Bool = await withCheckedContinuation { c in
+      SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
+    }
+    guard speechOK else { return false }
+    return await AVAudioApplication.requestRecordPermission()
+  }
+
+  private func beginAudio() throws {
+    guard let speech, speech.isAvailable else { throw CocoaError(.featureUnsupported) }
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+    try session.setActive(true, options: .notifyOthersOnDeactivation)
+    let req = SFSpeechAudioBufferRecognitionRequest()
+    req.shouldReportPartialResults = true
+    if speech.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+    req.contextualStrings = ["flange", "flange to flange", "DN", "PN", "bolt", "bolts", "pipe", "valve", "gate valve",
+                             "butterfly valve", "knife gate", "non-return valve", "reducer", "tee", "bend", "plinth",
+                             "centre line", "millimetres", "mm", "face to face", "to wall", "floor to", "pump", "motor"]
+    request = req
+    let input = audio.inputNode
+    let format = input.outputFormat(forBus: 0)
+    input.removeTap(onBus: 0)
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak req] buffer, _ in req?.append(buffer) }
+    audio.prepare()
+    try audio.start()
+    transcript = ""
+    listening = true
+    task = speech.recognitionTask(with: req) { [weak self] result, error in
+      let text = result?.bestTranscription.formattedString
+      let done = (result?.isFinal ?? false) || error != nil
+      Task { @MainActor [weak self] in self?.recognised(text, isFinal: done) }
+    }
+  }
+
+  private func stopAudio() {
+    if audio.isRunning { audio.stop() }
+    audio.inputNode.removeTap(onBus: 0)
+    request?.endAudio()
+    listening = false
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  }
+
+  private func recognised(_ text: String?, isFinal: Bool) {
+    if let text, !text.isEmpty { transcript = text }
+    if isFinal && awaitingFinal { finishVoiceDraft() }
+  }
+
+  private func finishVoiceDraft() {
+    awaitingFinal = false
+    task?.cancel()
+    task = nil
+    request = nil
+    let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    draft = Draft(kind: .voice, text: text, shot: pendingShot)
+    pendingShot = nil
+  }
+
+  /// a typed note at the crosshair (no microphone)
+  func typeNote() {
+    guard draft == nil, !listening else { return }
+    draft = Draft(kind: .text, text: "", shot: snapshot()?.0)
+  }
+
+  // MARK: label reader
+
+  func readLabel() {
+    guard !reading, draft == nil, let snap = snapshot(keepBuffer: true), let buffer = snap.1 else {
+      if controller?.arSession.currentFrame == nil { show("Camera not ready yet.") }
+      return
+    }
+    let shot = snap.0
+    reading = true
+    Task.detached(priority: .userInitiated) {
+      let lines = FieldTools.recognise(buffer)
+      await MainActor.run {
+        self.reading = false
+        if lines.isEmpty {
+          self.show("No text found. Move closer so the label fills the middle of the screen, and hold still.")
+        } else {
+          self.draft = Draft(kind: .label, text: lines.joined(separator: "\n"), lines: lines, shot: shot)
+        }
+      }
+    }
+  }
+
+  nonisolated static func recognise(_ buffer: CVPixelBuffer) -> [String] {
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.usesLanguageCorrection = false // model numbers, DN/PN codes
+    req.minimumTextHeight = 0.012
+    // phone held upright: the sensor image is rotated
+    let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .right, options: [:])
+    try? handler.perform([req])
+    let found = (req.results ?? [])
+      .filter { ($0.topCandidates(1).first?.confidence ?? 0) > 0.3 }
+      .sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+    return found.compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+  }
+
+  // MARK: saving
+
+  func saveDraft(text: String) {
+    guard let d = draft, let c = controller else { draft = nil; return }
+    let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { draft = nil; return }
+    let id = Self.newID()
+    var photoPath: String?
+    if let jpeg = d.shot?.jpeg {
+      let path = "notes/note-\(id).jpg"
+      let url = c.bundle.file(path)
+      do {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try jpeg.write(to: url, options: .atomic)
+        photoPath = path
+      } catch {
+        show("The note's photo couldn't be saved: \(error.localizedDescription)")
+      }
+    }
+    let note = FieldNote(
+      id: id, kind: d.kind, text: clean, room: c.rooms.count, roomName: c.roomName,
+      position: d.shot?.position.map { [$0.x, $0.y, $0.z] },
+      camera: Self.flatten(d.shot?.camera ?? matrix_identity_float4x4),
+      intrinsics: d.shot.map { Self.flatten($0.intrinsics) },
+      photo: photoPath, width: d.shot?.width, height: d.shot?.height, createdAt: Date())
+    notes.append(note)
+    persist()
+    draft = nil
+    show(d.shot?.position == nil ? "Note saved (no surface under the crosshair, so it isn't pinned)" : "Note saved and pinned")
+  }
+
+  func delete(_ note: FieldNote) {
+    notes.removeAll { $0.id == note.id }
+    if let p = note.photo, FieldNotesFile.isSafePhotoPath(p), let c = controller {
+      try? FileManager.default.removeItem(at: c.bundle.file(p))
+    }
+    persist()
+  }
+
+  private func persist() {
+    guard let c = controller else { return }
+    do { try FieldNotesFile.save(notes, in: c.bundle) } catch { show("Notes couldn't be saved: \(error.localizedDescription)") }
+  }
+
+  private static func newID() -> String {
+    let f = DateFormatter()
+    f.dateFormat = "yyyyMMdd-HHmmss"
+    return f.string(from: Date()) + "-" + String(UUID().uuidString.prefix(4))
+  }
+
+  private static func flatten(_ m: simd_float4x4) -> [Float] {
+    [m.columns.0, m.columns.1, m.columns.2, m.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
+  }
+
+  private static func flatten(_ m: simd_float3x3) -> [Float] {
+    [m.columns.0, m.columns.1, m.columns.2].flatMap { [$0.x, $0.y, $0.z] }
+  }
+
+  func show(_ text: String) {
+    message = text
+    messageTask?.cancel()
+    messageTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(4))
+      if !Task.isCancelled { self?.message = nil }
+    }
+  }
+
+  // MARK: missed-spot check
+
+  func checkGaps() {
+    guard !checking, let c = controller else { return }
+    guard let frame = c.arSession.currentFrame else { show("Camera not ready yet."); return }
+    let spots = c.stats.redSpots.count
+    let ceiling = c.stats.ceilingCovered
+    guard let room = c.liveRoom, !room.walls.isEmpty else {
+      gapReport = GapReport(walls: [], notes: [], summary: "No walls measured yet. Sweep slowly around the whole room first so the app can find the walls.")
+      return
+    }
+    checking = true
+    // LiDAR mesh in world space (every 2nd vertex is plenty for 30 cm cells)
+    var points: [SIMD3<Float>] = []
+    for anchor in frame.anchors.compactMap({ $0 as? ARMeshAnchor }) {
+      let src = anchor.geometry.vertices
+      let base = src.buffer.contents().advanced(by: src.offset)
+      let t = anchor.transform
+      var i = 0
+      while i < src.count {
+        let v = base.advanced(by: i * src.stride).assumingMemoryBound(to: Float.self)
+        let w = t * SIMD4<Float>(v[0], v[1], v[2], 1)
+        points.append(SIMD3(w.x, w.y, w.z))
+        i += 2
+      }
+    }
+    let walls = room.walls.map { SurfaceBox(transform: $0.transform, size: $0.dimensions) }
+    let openings = (room.doors + room.windows + room.openings).map { SurfaceBox(transform: $0.transform, size: $0.dimensions) }
+    let camera = frame.camera.transform
+    Task.detached(priority: .userInitiated) {
+      let report = FieldTools.analyse(walls: walls, openings: openings, points: points, camera: camera, photoSpots: spots, ceiling: ceiling)
+      await MainActor.run {
+        self.checking = false
+        self.gapReport = report
+      }
+    }
+  }
+
+  nonisolated static func analyse(walls: [SurfaceBox], openings: [SurfaceBox], points: [SIMD3<Float>],
+                                  camera: simd_float4x4, photoSpots: Int, ceiling: Float) -> GapReport {
+    let cell: Float = 0.3
+    let up = SIMD3<Float>(0, 1, 0)
+    let camPos = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
+    var fwd = -SIMD3<Float>(camera.columns.2.x, 0, camera.columns.2.z)
+    if simd_length(fwd) < 1e-3 { fwd = SIMD3(0, 0, -1) }
+    fwd = simd_normalize(fwd)
+    let camRight = simd_normalize(simd_cross(fwd, up))
+    let centres = walls.map { SIMD3<Float>($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z) }
+    let roomCentre = centres.reduce(SIMD3<Float>(repeating: 0), +) / Float(max(centres.count, 1))
+    func f1(_ x: Float) -> String { String(format: "%.1f", x) }
+
+    var out: [GapReport.Wall] = []
+    for (k, w) in walls.enumerated() {
+      let W = w.size.x, H = w.size.y
+      guard W > 0.2, H > 0.2 else { continue }
+      let nx = max(1, Int((W / cell).rounded(.up))), ny = max(1, Int((H / cell).rounded(.up)))
+      var seen = [Bool](repeating: false, count: nx * ny)
+      var skip = [Bool](repeating: false, count: nx * ny)
+      let inv = w.transform.inverse
+      // doors / windows / openings in this wall are see-through: don't count them
+      for o in openings {
+        let c = inv * o.transform.columns.3
+        guard abs(c.z) < 0.35 else { continue }
+        let ox = c.x + W / 2, oy = c.y + H / 2, hw = o.size.x / 2, hh = o.size.y / 2
+        for j in 0..<ny {
+          for i in 0..<nx {
+            let cx = (Float(i) + 0.5) * cell, cy = (Float(j) + 0.5) * cell
+            if abs(cx - ox) < hw, abs(cy - oy) < hh { skip[j * nx + i] = true }
+          }
+        }
+      }
+      for p in points {
+        let l = inv * SIMD4<Float>(p.x, p.y, p.z, 1)
+        guard abs(l.z) < 0.15 else { continue }
+        let x = l.x + W / 2, y = l.y + H / 2
+        guard x >= 0, x < W, y >= 0, y < H else { continue }
+        seen[min(ny - 1, Int(y / cell)) * nx + min(nx - 1, Int(x / cell))] = true
+      }
+      var total = 0, covered = 0
+      for i in 0..<(nx * ny) where !skip[i] {
+        total += 1
+        if seen[i] { covered += 1 }
+      }
+      guard total > 0 else { continue }
+      let percent = Int((Float(covered) / Float(total) * 100).rounded())
+
+      // where the wall is, as seen from where you're standing now
+      let wc = centres[k]
+      var v = wc - camPos
+      v.y = 0
+      let angle = atan2(simd_dot(v, camRight), simd_dot(v, fwd)) * 180 / .pi
+      let whereIs: String
+      switch abs(angle) {
+      case ..<45: whereIs = "in front of you"
+      case ..<135: whereIs = angle > 0 ? "on your right" : "on your left"
+      default: whereIs = "behind you"
+      }
+      // left / right along the wall, as seen from inside the room facing it
+      var face = wc - roomCentre
+      face.y = 0
+      let faceRight = simd_length(face) > 1e-3 ? simd_normalize(simd_cross(simd_normalize(face), up)) : camRight
+      let axis = SIMD3<Float>(w.transform.columns.0.x, w.transform.columns.0.y, w.transform.columns.0.z)
+      let flip = simd_dot(axis, faceRight) < 0 // local x runs right-to-left as you face the wall
+
+      var missing: [String] = []
+      if percent < 15 {
+        missing.append("Almost nothing seen on this wall yet")
+      } else {
+        // height bands with less than half seen
+        var rowGap = [Bool](repeating: false, count: ny)
+        for j in 0..<ny {
+          let cells = (0..<nx).filter { !skip[j * nx + $0] }
+          guard !cells.isEmpty else { continue }
+          let s = cells.filter { seen[j * nx + $0] }.count
+          rowGap[j] = Float(s) < Float(cells.count) * 0.5
+        }
+        var j = 0
+        while j < ny {
+          if rowGap[j] {
+            var e = j
+            while e + 1 < ny && rowGap[e + 1] { e += 1 }
+            let lo = Float(j) * cell, hi = min(H, Float(e + 1) * cell)
+            let what = lo < 0.05 ? "bottom" : (hi > H - 0.05 ? "top" : "band")
+            missing.append("\(what.capitalized) \(f1(lo))–\(f1(hi)) m high not seen")
+            j = e + 1
+          } else { j += 1 }
+        }
+        // stretches along the wall (in the rows that aren't already reported)
+        let rows = (0..<ny).filter { !rowGap[$0] }
+        if !rows.isEmpty {
+          var colGap = [Bool](repeating: false, count: nx)
+          for i in 0..<nx {
+            let cells = rows.filter { !skip[$0 * nx + i] }
+            guard !cells.isEmpty else { continue }
+            let s = cells.filter { seen[$0 * nx + i] }.count
+            colGap[i] = Float(s) < Float(cells.count) * 0.4
+          }
+          var i = 0
+          while i < nx {
+            if colGap[i] {
+              var e = i
+              while e + 1 < nx && colGap[e + 1] { e += 1 }
+              var lo = Float(i) * cell, hi = min(W, Float(e + 1) * cell)
+              if flip { (lo, hi) = (W - hi, W - lo) }
+              let part: String
+              if lo < 0.05 { part = "left end" } else if hi > W - 0.05 { part = "right end" } else { part = "middle part" }
+              missing.append("The \(part) (\(f1(lo))–\(f1(hi)) m from the left corner) not seen")
+              i = e + 1
+            } else { i += 1 }
+          }
+        }
+      }
+      out.append(.init(title: "\(f1(W)) m wall \(whereIs)", percent: percent, missing: missing))
+    }
+    out.sort { $0.percent < $1.percent }
+    var extra: [String] = []
+    if photoSpots > 0 { extra.append("\(photoSpots) small area\(photoSpots == 1 ? "" : "s") still need a sharp photo (red dots on the map, top right).") }
+    if ceiling < 0.6 { extra.append("Ceiling photo detail is only \(Int(ceiling * 100))%: tilt the phone up and sweep the ceiling and wall tops.") }
+    let gaps = out.filter { !$0.missing.isEmpty }.count
+    let summary: String
+    if out.isEmpty {
+      summary = "No walls measured yet."
+    } else if gaps == 0 {
+      summary = "All \(out.count) walls look fully scanned."
+    } else {
+      summary = "\(gaps) of \(out.count) walls have parts the LiDAR hasn't seen. Scan those before finishing."
+    }
+    return GapReport(walls: out, notes: extra, summary: summary)
+  }
+}
+
+// MARK: - UI
+
+/// Crosshair + field tool buttons over the camera view while scanning
+struct FieldToolsOverlay: View {
+  @ObservedObject var controller: CaptureController
+  @StateObject private var tools: FieldTools
+  @State private var pressing = false
+  @State private var showingNotes = false
+
+  init(controller: CaptureController) {
+    self.controller = controller
+    _tools = StateObject(wrappedValue: FieldTools(controller: controller))
+  }
+
+  private var active: Bool { controller.phase == .scanning && !controller.paused }
+
+  var body: some View {
+    ZStack {
+      if active {
+        crosshair
+        HStack {
+          Spacer()
+          VStack(spacing: 14) {
+            micButton
+            roundButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Read label", tint: .blue) { tools.readLabel() }
+              .disabled(tools.reading)
+            roundButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Missed spots", tint: .orange) { tools.checkGaps() }
+              .disabled(tools.checking)
+            roundButton("square.and.pencil", label: "Type note", tint: .gray) { tools.typeNote() }
+            Button { showingNotes = true } label: {
+              Text("\(tools.roomNoteCount) note\(tools.roomNoteCount == 1 ? "" : "s")")
+                .font(.caption2.weight(.bold))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+          }
+          .padding(.trailing, 12)
+          .offset(y: 30)
+        }
+        VStack {
+          if tools.listening || !tools.transcript.isEmpty && pressing {
+            Text(tools.transcript.isEmpty ? "Listening… say the measurement" : tools.transcript)
+              .font(.headline)
+              .padding(12)
+              .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+              .foregroundStyle(.white)
+              .padding(.top, 70)
+              .padding(.horizontal, 70)
+          }
+          if let m = tools.message {
+            Text(m)
+              .font(.footnote.weight(.semibold))
+              .padding(10)
+              .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+              .foregroundStyle(.white)
+              .padding(.top, 8)
+              .padding(.horizontal, 70)
+          }
+          Spacer()
+        }
+      }
+    }
+    .animation(.easeInOut(duration: 0.2), value: tools.listening)
+    .sheet(item: $tools.draft) { draft in
+      NoteDraftSheet(draft: draft, onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
+        .presentationDetents([.medium, .large])
+    }
+    .sheet(item: $tools.gapReport) { report in
+      GapReportSheet(report: report) { tools.gapReport = nil }
+        .presentationDetents([.medium, .large])
+    }
+    .sheet(isPresented: $showingNotes) {
+      NotesListSheet(tools: tools, room: controller.rooms.count) { showingNotes = false }
+    }
+  }
+
+  private var crosshair: some View {
+    ZStack {
+      Circle().stroke(.white, lineWidth: 2).frame(width: 26, height: 26)
+      Circle().fill(.red).frame(width: 5, height: 5)
+    }
+    .shadow(color: .black.opacity(0.6), radius: 2)
+    .allowsHitTesting(false)
+  }
+
+  private var micButton: some View {
+    VStack(spacing: 3) {
+      Image(systemName: tools.listening ? "waveform" : "mic.fill")
+        .font(.title2.weight(.semibold))
+        .foregroundStyle(.white)
+        .frame(width: 60, height: 60)
+        .background(tools.listening ? Color.red : Color.red.opacity(0.8), in: Circle())
+        .scaleEffect(pressing ? 1.15 : 1)
+        .gesture(
+          DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+              if !pressing {
+                pressing = true
+                tools.startListening()
+              }
+            }
+            .onEnded { _ in
+              pressing = false
+              tools.stopListening()
+            }
+        )
+      Text("Hold & talk").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 2)
+    }
+    .accessibilityLabel("Voice note: hold and say the measurement")
+  }
+
+  private func roundButton(_ symbol: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      VStack(spacing: 3) {
+        Image(systemName: symbol)
+          .font(.title3.weight(.semibold))
+          .foregroundStyle(.white)
+          .frame(width: 50, height: 50)
+          .background(tint.opacity(0.85), in: Circle())
+        Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 2)
+      }
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(label)
+  }
+}
+
+private struct NoteDraftSheet: View {
+  let draft: FieldTools.Draft
+  let onSave: (String) -> Void
+  let onCancel: () -> Void
+  @State private var text = ""
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        if let jpeg = draft.shot?.jpeg, let image = UIImage(data: jpeg) {
+          Section {
+            Image(uiImage: image)
+              .resizable()
+              .scaledToFit()
+              .rotationEffect(.degrees(90)) // sensor image → upright
+              .frame(maxHeight: 180)
+              .frame(maxWidth: .infinity)
+          }
+        }
+        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : "Note") {
+          TextEditor(text: $text)
+            .frame(minHeight: 110)
+            .font(.body.monospaced())
+        }
+        Section {
+          if draft.shot?.position != nil {
+            Label("Pinned where the crosshair pointed", systemImage: "mappin.and.ellipse")
+          } else {
+            Label("No surface under the crosshair: the note is saved with its photo but not pinned", systemImage: "mappin.slash")
+              .foregroundStyle(.orange)
+          }
+        }
+        .font(.footnote)
+      }
+      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : "Note"))
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") { onSave(text) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+      .onAppear { text = draft.text }
+    }
+  }
+}
+
+private struct GapReportSheet: View {
+  let report: GapReport
+  let onClose: () -> Void
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section { Text(report.summary).font(.headline) }
+        ForEach(report.walls) { wall in
+          Section {
+            HStack {
+              Text(wall.title).font(.subheadline.weight(.semibold))
+              Spacer()
+              Text("\(wall.percent)%")
+                .font(.subheadline.monospacedDigit().weight(.bold))
+                .foregroundStyle(wall.percent >= 90 ? Color.green : (wall.percent >= 60 ? Color.orange : Color.red))
+            }
+            if wall.missing.isEmpty {
+              Label("Fully seen", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.footnote)
+            } else {
+              ForEach(wall.missing, id: \.self) { m in
+                Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)
+              }
+            }
+          }
+        }
+        if !report.notes.isEmpty {
+          Section("Also") {
+            ForEach(report.notes, id: \.self) { Text($0).font(.footnote) }
+          }
+        }
+        Section {
+          Text("Walls are checked in 30 cm squares against the live LiDAR mesh. Doors and windows are left out. Furniture in front of a wall counts as seen.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .navigationTitle("Missed spots")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Keep scanning", action: onClose) } }
+    }
+  }
+}
+
+private struct NotesListSheet: View {
+  @ObservedObject var tools: FieldTools
+  let room: Int
+  let onClose: () -> Void
+
+  var body: some View {
+    NavigationStack {
+      List {
+        let mine = tools.notes.filter { $0.room == room }
+        if mine.isEmpty {
+          Text("No notes in this room yet. Point the crosshair at something, hold the red mic and say the measurement.")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+        ForEach(Array(mine.reversed())) { note in
+          VStack(alignment: .leading, spacing: 4) {
+            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : "Typed"),
+                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : "square.and.pencil"))
+              .font(.caption.weight(.bold)).foregroundStyle(.secondary)
+            Text(note.text).font(.body)
+            if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(.orange) }
+          }
+          .swipeActions { Button("Delete", role: .destructive) { tools.delete(note) } }
+        }
+      }
+      .navigationTitle("Notes in this room")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
+    }
+  }
+}
