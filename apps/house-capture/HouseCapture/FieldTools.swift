@@ -18,7 +18,7 @@ import Vision
 // MARK: - Saved notes
 
 struct FieldNote: Codable, Identifiable, Equatable {
-  enum Kind: String, Codable { case voice, label, text, level, tape, slope }
+  enum Kind: String, Codable { case voice, label, text, level, tape, slope, opening }
   var id: String
   var kind: Kind
   var text: String
@@ -45,6 +45,12 @@ struct FieldNote: Codable, Identifiable, Equatable {
   var rise: Float? = nil
   /// slope notes: angle in degrees from level (+ = rising towards the top of the phone)
   var slope: Float? = nil
+  /// opening notes: clear width and height (mm) from two diagonal corners, sill above the datum (mm),
+  /// and which item from the walk-around "to measure" list it answers ("Window 2")
+  var openW: Float? = nil
+  var openH: Float? = nil
+  var sill: Float? = nil
+  var tag: String? = nil
 }
 
 enum FieldNotesFile {
@@ -141,6 +147,9 @@ final class FieldTools: ObservableObject {
     var distance: Float? = nil
     var rise: Float? = nil
     var slope: Float? = nil
+    var openW: Float? = nil
+    var openH: Float? = nil
+    var sill: Float? = nil
   }
 
   @Published private(set) var notes: [FieldNote] = []
@@ -157,6 +166,14 @@ final class FieldTools: ObservableObject {
   @Published private(set) var tapeStart: SIMD3<Float>?
   @Published private(set) var liveTape: String?
   @Published var showingSlope = false
+  /// opening: first corner while waiting for the diagonal corner, and the live size
+  @Published private(set) var openStart: SIMD3<Float>?
+  @Published private(set) var liveOpen: String?
+  /// openings/windows/doors said in the walk-around video and not measured yet
+  @Published private(set) var toMeasure: [ToMeasure] = []
+  @Published var showingToMeasure = false
+  private var openShot: Shot?
+  private var openTask: Task<Void, Never>?
   private var tapeShot: Shot?
   private var tapeTask: Task<Void, Never>?
 
@@ -175,6 +192,17 @@ final class FieldTools: ObservableObject {
     self.controller = controller
     notes = FieldNotesFile.load(controller.bundle)
     context = SiteIO.contextNames(controller.house.url)
+    refreshToMeasure()
+  }
+
+  func refreshToMeasure() {
+    guard let c = controller else { return }
+    toMeasure = OpeningChecklist.remaining(house: c.house, current: c.bundle)
+  }
+
+  /// quick picks for the note sheet: unmeasured openings first for an opening note
+  func picks(for kind: FieldNote.Kind) -> [String] {
+    kind == .opening ? toMeasure.map(\.label) + context : context
   }
 
   var roomNoteCount: Int {
@@ -330,6 +358,7 @@ final class FieldTools: ObservableObject {
 
   func tapeTap() {
     guard draft == nil, !listening else { return }
+    if openStart != nil { cancelOpening() }
     guard let snap = snapshot()?.0, let p = snap.position else {
       show("Aim the crosshair at a surface the LiDAR can see, then tap Tape.")
       return
@@ -362,6 +391,67 @@ final class FieldTools: ObservableObject {
     shot.position = a
     draft = Draft(kind: .tape, text: text + ": ", shot: shot, tapeTo: p, distance: d, rise: rise)
     cancelTape()
+  }
+
+  // MARK: opening (two diagonal corners)
+
+  func openingTap() {
+    guard draft == nil, !listening else { return }
+    if tapeStart != nil { cancelTape() }
+    guard let snap = snapshot()?.0, let p = snap.position else {
+      show("Aim the crosshair at a corner of the opening (on the wall face), then tap Opening.")
+      return
+    }
+    guard let a = openStart else {
+      openStart = p
+      openShot = snap
+      liveOpen = "Corner 1 set. Aim at the opposite corner and tap Opening."
+      openTask?.cancel()
+      openTask = Task { [weak self] in
+        while !Task.isCancelled {
+          try? await Task.sleep(nanoseconds: 200_000_000)
+          guard let self, let a = self.openStart else { return }
+          if let b = self.crosshairHit() {
+            let (w, h) = Self.openingSize(a, b)
+            self.liveOpen = String(format: "%.0f wide \u{00D7} %.0f high", w, h)
+          }
+        }
+      }
+      return
+    }
+    let (w, h) = Self.openingSize(a, p)
+    var text: String
+    var sill: Float?
+    if h < 30 {
+      text = String(format: "Flat opening, diagonal %.0f mm (for a hatch, Tape each side)", simd_distance(a, p) * 1000)
+    } else {
+      text = String(format: "Opening %.0f \u{00D7} %.0f mm", w, h)
+      if let datum = notes.last(where: { $0.datum == true }), let dp = datum.position, dp.count == 3 {
+        let s = (min(a.y, p.y) - dp[1]) * 1000
+        sill = s
+        text += ", sill \(SiteLevels.format(s)) above datum"
+      }
+    }
+    var shot = openShot ?? snap
+    shot.position = a
+    let next = toMeasure.first?.label
+    draft = Draft(kind: .opening, text: (next.map { $0 + ": " } ?? "") + text, shot: shot, tapeTo: p,
+                  distance: simd_distance(a, p) * 1000, rise: (p.y - a.y) * 1000,
+                  openW: h < 30 ? nil : w, openH: h < 30 ? nil : h, sill: sill)
+    cancelOpening()
+  }
+
+  /// clear width = horizontal distance between the corners, height = vertical difference (mm)
+  nonisolated static func openingSize(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> (Float, Float) {
+    (simd_length(SIMD2(b.x - a.x, b.z - a.z)) * 1000, abs(b.y - a.y) * 1000)
+  }
+
+  func cancelOpening() {
+    openTask?.cancel()
+    openTask = nil
+    openStart = nil
+    openShot = nil
+    liveOpen = nil
   }
 
   func cancelTape() {
@@ -441,10 +531,13 @@ final class FieldTools: ObservableObject {
       intrinsics: d.shot.map { Self.flatten($0.intrinsics) },
       photo: photoPath, width: d.shot?.width, height: d.shot?.height, createdAt: Date(),
       level: d.level, datum: d.datum ? true : nil,
-      tapeTo: d.tapeTo.map { [$0.x, $0.y, $0.z] }, distance: d.distance, rise: d.rise, slope: d.slope)
+      tapeTo: d.tapeTo.map { [$0.x, $0.y, $0.z] }, distance: d.distance, rise: d.rise, slope: d.slope,
+      openW: d.openW, openH: d.openH, sill: d.sill,
+      tag: d.kind == .opening ? OpeningChecklist.tag(in: clean, from: toMeasure) : nil)
     notes.append(note)
     persist()
     draft = nil
+    if d.kind == .opening { refreshToMeasure() }
     show(d.shot?.position == nil ? "Note saved (no surface under the crosshair, so it isn't pinned)" : "Note saved and pinned")
   }
 
@@ -686,10 +779,14 @@ struct FieldToolsOverlay: View {
                 toolButton("ruler", label: "Level") { tools.markLevel() }
                 toolButton(tools.tapeStart == nil ? "arrow.left.and.right" : "smallcircle.filled.circle", label: tools.tapeStart == nil ? "Tape" : "Point B", on: tools.tapeStart != nil) { tools.tapeTap() }
                 toolButton("level", label: "Slope") { tools.showingSlope = true }
+                toolButton(tools.openStart == nil ? "rectangle.dashed" : "smallcircle.filled.circle", label: tools.openStart == nil ? "Opening" : "Corner 2", on: tools.openStart != nil) { tools.openingTap() }
                 toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
                   .disabled(tools.checking)
                 toolButton("square.and.pencil", label: "Note") { tools.typeNote() }
                 toolButton("list.bullet", label: "\(tools.roomNoteCount) saved") { showingNotes = true }
+                if !tools.toMeasure.isEmpty {
+                  toolButton("checklist", label: "\(tools.toMeasure.count) to do", on: true) { tools.showingToMeasure = true }
+                }
               }
               .padding(.vertical, 6)
               .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
@@ -732,6 +829,18 @@ struct FieldToolsOverlay: View {
             .padding(.top, 70)
             .padding(.horizontal, 70)
           }
+          if let live = tools.liveOpen {
+            HStack(spacing: 10) {
+              Image(systemName: "rectangle.dashed").foregroundStyle(.white)
+              Text(live).font(.headline.monospacedDigit()).foregroundStyle(.white)
+              Button { tools.cancelOpening() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8)) }
+                .accessibilityLabel("Cancel opening")
+            }
+            .padding(12)
+            .background(Color(red: 0.196, green: 0.341, blue: 0.549).opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 70)
+            .padding(.horizontal, 70)
+          }
           if let m = tools.message {
             Text(m)
               .font(.footnote.weight(.semibold))
@@ -748,7 +857,7 @@ struct FieldToolsOverlay: View {
     .animation(.easeInOut(duration: 0.2), value: tools.listening)
     .animation(.easeInOut(duration: 0.2), value: toolsOpen)
     .sheet(item: $tools.draft) { draft in
-      NoteDraftSheet(draft: draft, context: tools.context, onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
+      NoteDraftSheet(draft: draft, context: tools.picks(for: draft.kind), onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
         .presentationDetents([.medium, .large])
     }
     .sheet(item: $tools.gapReport) { report in
@@ -761,6 +870,10 @@ struct FieldToolsOverlay: View {
         tools.saveSlope(degrees: deg, text: text)
       }, onClose: { tools.showingSlope = false })
       .presentationDetents([.large])
+    }
+    .sheet(isPresented: $tools.showingToMeasure) {
+      ToMeasureSheet(items: tools.toMeasure) { tools.showingToMeasure = false }
+        .presentationDetents([.medium, .large])
     }
     .sheet(isPresented: $showingNotes) {
       NotesListSheet(tools: tools, room: controller.rooms.count) { showingNotes = false }
@@ -840,7 +953,7 @@ private struct NoteDraftSheet: View {
           }
         }
         if !context.isEmpty && draft.kind != .label {
-          Section("From the walk-around video") {
+          Section(draft.kind == .opening ? "Still to measure (from the walk-around video)" : "From the walk-around video") {
             ScrollView(.horizontal, showsIndicators: false) {
               HStack {
                 ForEach(context, id: \.self) { name in
@@ -851,7 +964,7 @@ private struct NoteDraftSheet: View {
             }
           }
         }
-        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : (draft.kind == .tape ? "Tape (add what you measured: flange to flange…)" : (draft.kind == .slope ? "Slope (add what it is: delivery pipe, pump base…)" : "Note")))) {
+        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : (draft.kind == .tape ? "Tape (add what you measured: flange to flange…)" : (draft.kind == .slope ? "Slope (add what it is: delivery pipe, pump base…)" : (draft.kind == .opening ? "Opening (pick which one above)" : "Note"))))) {
           TextEditor(text: $text)
             .frame(minHeight: 110)
             .font(.body.monospaced())
@@ -866,7 +979,7 @@ private struct NoteDraftSheet: View {
         }
         .font(.footnote)
       }
-      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : (draft.kind == .tape ? "Tape" : (draft.kind == .slope ? "Slope" : "Note")))))
+      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : (draft.kind == .tape ? "Tape" : (draft.kind == .slope ? "Slope" : (draft.kind == .opening ? "Opening" : "Note"))))))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
@@ -937,8 +1050,8 @@ private struct NotesListSheet: View {
         }
         ForEach(Array(mine.reversed())) { note in
           VStack(alignment: .leading, spacing: 4) {
-            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : (note.kind == .level ? "Level" : (note.kind == .tape ? "Tape" : (note.kind == .slope ? "Slope" : "Typed")))),
-                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : (note.kind == .tape ? "point.topleft.down.to.point.bottomright.curvepath" : (note.kind == .slope ? "level" : "square.and.pencil")))))
+            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : (note.kind == .level ? "Level" : (note.kind == .tape ? "Tape" : (note.kind == .slope ? "Slope" : (note.kind == .opening ? "Opening" : "Typed"))))),
+                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : (note.kind == .tape ? "point.topleft.down.to.point.bottomright.curvepath" : (note.kind == .slope ? "level" : (note.kind == .opening ? "rectangle.dashed" : "square.and.pencil"))))))
               .font(.caption.weight(.bold)).foregroundStyle(.secondary)
             Text(note.text).font(.body)
             if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(.orange) }

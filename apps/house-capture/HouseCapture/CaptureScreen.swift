@@ -8,6 +8,7 @@ struct CaptureScreen: View {
   let onClose: () -> Void
   @State private var reviewing = false
   @State private var confirmClose = false
+  @State private var unmeasured: [ToMeasure] = []
   @FocusState private var nameFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
@@ -60,6 +61,12 @@ struct CaptureScreen: View {
       }
       .padding(.bottom, 8)
       .animation(.easeInOut(duration: 0.3), value: controller.notice)
+    }
+    .confirmationDialog("Not measured yet", isPresented: Binding(get: { !unmeasured.isEmpty }, set: { if !$0 { unmeasured = [] } }), titleVisibility: .visible) {
+      Button("Measure them now", role: .cancel) { unmeasured = [] }
+      Button("Save room anyway") { unmeasured = []; controller.finishRoom() }
+    } message: {
+      Text(unmeasured.map(\.label).joined(separator: ", ") + " from the walk-around video. Tap Opening and the two opposite corners, or type the tape size later in the Site register.")
     }
     .confirmationDialog("Leave this session?", isPresented: $confirmClose, titleVisibility: .visible) {
       if !controller.rooms.isEmpty && controller.phase == .betweenRooms {
@@ -340,7 +347,10 @@ struct CaptureScreen: View {
         }
         .buttonStyle(.bordered)
         shutter
-        Button(controller.quality.ready ? "Finish room ✓" : "Save room", action: controller.finishRoom)
+        Button(controller.quality.ready ? "Finish room ✓" : "Save room") {
+          let left = OpeningChecklist.remaining(house: controller.house, current: controller.bundle)
+          if left.isEmpty { controller.finishRoom() } else { unmeasured = left }
+        }
           .buttonStyle(.borderedProminent)
           .tint(controller.quality.ready ? .green : .accentColor)
           .controlSize(.large)

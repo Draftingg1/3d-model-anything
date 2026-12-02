@@ -126,11 +126,11 @@ struct HomeView: View {
         Text(error ?? "")
       }
       .alert("New site", isPresented: $naming) {
-        TextField("Name", text: $newName)
-        Button("Create and scan", action: createHouse)
+        TextField("Job number and site name", text: $newName)
+        Button("Create site", action: createHouse)
         Button("Cancel", role: .cancel) {}
       } message: {
-        Text("Then scan your first room. You can add more rooms later.")
+        Text("e.g. J2616 - Modderfontein. Then fill in the Site register and record the walk-around video before scanning.")
       }
       .confirmationDialog("Delete \(deleting?.name ?? "site")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
         Button("Delete site and all its scans", role: .destructive) {
@@ -175,14 +175,12 @@ struct HomeView: View {
     Task {
       defer { working = false }
       do {
-        try await CaptureReadiness.prepare()
         var house = try HouseProject.create(name: name.isEmpty ? "Site" : name)
-        let zone = house.addZone(named: "Area 1")
+        _ = house.addZone(named: "Area 1")
         try house.save()
         reload()
+        // open the site screen only: scanning starts from "Scan a room" when you're ready
         path = [house.id]
-        try? await Task.sleep(for: .milliseconds(450))
-        capture = try CaptureController.start(houseID: house.id, zoneID: zone.id)
       } catch { self.error = error.localizedDescription }
     }
   }

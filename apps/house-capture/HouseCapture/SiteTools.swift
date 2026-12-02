@@ -156,6 +156,122 @@ struct SiteFile: Codable {
   var client = ""
   var items: [EquipmentItem] = []
   var videos: [WalkVideo] = []
+  /// tape sizes typed in the register for openings from the "to measure" list ("Window 2": "420 x 420")
+  var openingSizes: [String: String]? = nil
+}
+
+// MARK: - Openings to measure (said in the walk-around video)
+
+struct ToMeasure: Identifiable, Hashable {
+  var id: String { label }
+  /// "Window 2"
+  let label: String
+  /// what was said around it
+  let hint: String
+}
+
+struct MeasuredOpening: Identifiable {
+  let id: String
+  let tag: String?
+  let text: String
+  let width: Float?
+  let height: Float?
+  let sill: Float?
+  let room: String
+}
+
+enum OpeningChecklist {
+  /// words in the walk-around transcript that mean "there is an opening to measure here"
+  static let words: [(pattern: String, label: String)] = [
+    ("windows?", "Window"), ("doors?", "Door"), ("openings?", "Opening"), ("holes?", "Opening"),
+    ("vents?", "Vent"), ("louv(re|er)s?", "Vent"), ("hatch(es)?", "Hatch"), ("manholes?", "Hatch"),
+    ("sleeves?", "Sleeve"), ("penetrations?", "Sleeve"), ("cut-?outs?", "Opening"),
+  ]
+
+  /// every opening mentioned, numbered per kind in the order said: Window 1, Window 2, Door 1…
+  static func mentions(_ houseURL: URL) -> [ToMeasure] {
+    let videos = SiteIO.load(houseURL).videos.sorted { $0.createdAt < $1.createdAt }
+    var counts: [String: Int] = [:]
+    var out: [ToMeasure] = []
+    for v in videos {
+      let sentences = v.transcript.components(separatedBy: CharacterSet(charactersIn: ".?!\n"))
+      for s in sentences {
+        let lower = s.lowercased()
+        var hits: [(Range<String.Index>, String)] = []
+        for w in words {
+          guard let re = try? NSRegularExpression(pattern: "\\b" + w.pattern + "\\b") else { continue }
+          for m in re.matches(in: lower, range: NSRange(lower.startIndex..., in: lower)) {
+            if let r = Range(m.range, in: lower) { hits.append((r, w.label)) }
+          }
+        }
+        for (_, label) in hits.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) {
+          counts[label, default: 0] += 1
+          let hint = s.trimmingCharacters(in: .whitespacesAndNewlines)
+          out.append(ToMeasure(label: "\(label) \(counts[label]!)", hint: String(hint.prefix(90))))
+        }
+      }
+    }
+    return out
+  }
+
+  /// opening notes from every scan of the site (plus the scan running now)
+  static func measured(house: HouseProject, current: ScanBundle?) -> [MeasuredOpening] {
+    var seen = Set<String>()
+    var out: [MeasuredOpening] = []
+    var bundles = house.sessions.map { house.bundle(for: $0) }
+    if let current { bundles.append(current) }
+    for b in bundles {
+      for n in FieldNotesFile.load(b) where n.kind == .opening && !seen.contains(n.id) {
+        seen.insert(n.id)
+        out.append(MeasuredOpening(id: n.id, tag: n.tag, text: n.text, width: n.openW, height: n.openH, sill: n.sill, room: n.roomName))
+      }
+    }
+    return out
+  }
+
+  static func remaining(house: HouseProject, current: ScanBundle?) -> [ToMeasure] {
+    let done = Set(measured(house: house, current: current).compactMap { $0.tag?.lowercased() })
+    let typed = SiteIO.load(house.url).openingSizes ?? [:]
+    return mentions(house.url).filter { m in
+      !done.contains(m.label.lowercased()) && (typed[m.label] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
+  }
+
+  /// which list item a saved note names: the one written first ("Window 2: Opening 420 × 420 mm")
+  static func tag(in text: String, from items: [ToMeasure]) -> String? {
+    var best: (String.Index, String)?
+    for i in items {
+      let pattern = NSRegularExpression.escapedPattern(for: i.label) + "(?![0-9])"
+      if let r = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
+        if best == nil || r.lowerBound < best!.0 { best = (r.lowerBound, i.label) }
+      }
+    }
+    return best?.1
+  }
+}
+
+struct ToMeasureSheet: View {
+  let items: [ToMeasure]
+  let onClose: () -> Void
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          ForEach(items) { i in
+            VStack(alignment: .leading, spacing: 3) {
+              Text(i.label).font(.headline)
+              Text("\u{201C}\(i.hint)\u{201D}").font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        } footer: {
+          Text("Tap Opening, aim at one corner of the opening and tap, then the opposite corner and tap. Pick which one it is before saving. Or type the tape size in the Site register.")
+        }
+      }
+      .navigationTitle("Still to measure")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
+    }
+  }
 }
 
 enum SiteIO {
@@ -303,9 +419,11 @@ enum SiteLevels {
   static func all(_ house: HouseProject) -> [SiteLevel] {
     var out: [SiteLevel] = []
     for s in house.sessions.sorted(by: { $0.startedAt < $1.startedAt }) {
-      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level || n.kind == .tape || n.kind == .slope {
+      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level || n.kind == .tape || n.kind == .slope || n.kind == .opening {
         let display: String
         switch n.kind {
+        case .opening:
+          display = (n.openW != nil && n.openH != nil) ? String(format: "%.0f \u{00D7} %.0f", n.openW!, n.openH!) : String(format: "%.0f mm diag", n.distance ?? 0)
         case .tape: display = String(format: "%.0f mm", n.distance ?? 0)
         case .slope: display = String(format: "%.1f\u{00B0}", n.slope ?? 0)
         default: display = (n.datum ?? false) ? "Datum 0" : format(n.level ?? 0) + " mm"
@@ -585,6 +703,8 @@ struct SiteHubScreen: View {
   @State private var share: SiteShare?
   @State private var busy = false
   @State private var levels: [SiteLevel] = []
+  @State private var mentions: [ToMeasure] = []
+  @State private var measured: [MeasuredOpening] = []
 
   init(house: HouseProject) {
     self.house = house
@@ -632,6 +752,34 @@ struct SiteHubScreen: View {
         }
       }
 
+      if !mentions.isEmpty {
+        Section {
+          ForEach(mentions) { m in
+            let hit = measured.first { $0.tag?.lowercased() == m.label.lowercased() }
+            VStack(alignment: .leading, spacing: 4) {
+              HStack {
+                Image(systemName: hit != nil || !(store.site.openingSizes?[m.label] ?? "").isEmpty ? "checkmark.circle.fill" : "circle")
+                  .foregroundStyle(hit != nil || !(store.site.openingSizes?[m.label] ?? "").isEmpty ? Color.green : Color.orange)
+                Text(m.label).font(.subheadline.weight(.semibold))
+                Spacer()
+                if let h = hit, let w = h.width, let ht = h.height {
+                  Text(String(format: "%.0f \u{00D7} %.0f", w, ht)).font(.subheadline.monospacedDigit().weight(.semibold))
+                }
+              }
+              Text("\u{201C}\(m.hint)\u{201D}").font(.caption2).foregroundStyle(.secondary)
+              if hit == nil {
+                TextField("Tape size, e.g. 420 x 420", text: Binding(
+                  get: { store.site.openingSizes?[m.label] ?? "" },
+                  set: { v in var d = store.site.openingSizes ?? [:]; d[m.label] = v; store.site.openingSizes = d; store.save() }))
+                  .font(.footnote).textFieldStyle(.roundedBorder)
+              }
+            }
+          }
+        } header: { Text("Openings to measure") } footer: {
+          Text("From what you said in the walk-around video. Measure each one in a scan with Opening (tap two opposite corners), or type the tape size here.")
+        }
+      }
+
       Section("Levels, tapes and slopes from the scans") {
         if levels.isEmpty {
           Text("In the scan: tap Level on the floor to set the datum, then on pipe bottoms or the wet well floor. Tape measures point to point. Slope reads a pipe's fall with the phone laid on it.")
@@ -661,7 +809,11 @@ struct SiteHubScreen: View {
     .onChange(of: store.site.jobNumber) { _, _ in store.save() }
     .onChange(of: store.site.siteName) { _, _ in store.save() }
     .onChange(of: store.site.client) { _, _ in store.save() }
-    .onAppear { levels = SiteLevels.all(house) }
+    .onAppear {
+      levels = SiteLevels.all(house)
+      mentions = OpeningChecklist.mentions(house.url)
+      measured = OpeningChecklist.measured(house: house, current: nil)
+    }
     .overlay { if busy { ProgressView("Making the PDF…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
     .sheet(item: $adding) { kind in
       ItemEditor(store: store, item: EquipmentItem(id: SiteIO.newID(), tag: store.nextTag(kind), kind: kind))
