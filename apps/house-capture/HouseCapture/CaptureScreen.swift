@@ -240,6 +240,8 @@ struct CaptureScreen: View {
         .submitLabel(.go)
         .focused($nameFocused)
         .onSubmit(controller.startRoom)
+      // only rooms already scanned on this site (tap one to rescan it); no house room suggestions
+      if !controller.existingRooms.isEmpty {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 6) {
           // rooms scanned before in this area first: picking one rescans (replaces) it
@@ -254,13 +256,8 @@ struct CaptureScreen: View {
             .controlSize(.small)
             .tint(controller.roomName == name ? .accentColor : .green)
           }
-          ForEach(Self.roomSuggestions.filter { n in !scannedHere(n) && !controller.existingRoomNames.contains { HouseProject.roomKey($0) == HouseProject.roomKey(n) } }, id: \.self) { name in
-            Button(name) { controller.selectedRoomID = nil; controller.roomName = name }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-              .tint(controller.roomName == name ? .accentColor : .secondary)
-          }
         }
+      }
       }
       if controller.selectedRoomID != nil {
         Text("Rescan: this becomes \(controller.roomName)'s active scan (the old one stays in its history).")
