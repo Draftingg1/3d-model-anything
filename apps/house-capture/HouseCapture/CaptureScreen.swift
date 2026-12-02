@@ -265,6 +265,13 @@ struct CaptureScreen: View {
           .font(.caption2)
           .foregroundStyle(.secondary)
       }
+      Toggle(isOn: $controller.outdoorMode) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Outdoor / equipment").font(.subheadline.weight(.semibold))
+          Text("No room walls: just the LiDAR shape and photos. Use for containers, kiosks, pumps, valve chambers and anything outside.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
       Toggle("High-resolution automatic photos", isOn: $controller.highResolutionPhotos)
         .font(.subheadline)
       Text("Regular photos use camera frames for a lighter scan. High-resolution photos add processing and are limited to one request every 3 seconds while the phone is cool. The shutter always saves a regular photo.")

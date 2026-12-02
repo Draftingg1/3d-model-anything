@@ -75,6 +75,9 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   @Published private(set) var photoCount = 0
   private let autoPhotos = true
   @Published var highResolutionPhotos = false
+  /// Outdoor / equipment: no RoomPlan room-finding (walls, doors), just the LiDAR mesh, depth and photos.
+  /// For containers, kiosks, pumps, valve chambers and anything scanned from outside.
+  @Published var outdoorMode = false
   @Published private(set) var trackingIssue: TrackingRecovery.Issue? = .starting
   @Published private(set) var sessionNeedsRestart = false
   @Published private(set) var recordingSaveFailed = false
@@ -689,7 +692,11 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     applyGhostOpacity()
     refreshCoverage()
     diagnostics.log("room \(roomIndex) '\(roomName)' start", since: startedAt)
-    roomSession.run(configuration: RoomCaptureSession.Configuration())
+    if outdoorMode {
+      diagnostics.log("outdoor / equipment mode: LiDAR mesh only, no RoomPlan", since: startedAt)
+    } else {
+      roomSession.run(configuration: RoomCaptureSession.Configuration())
+    }
     sessionRunning = true
     UIApplication.shared.isIdleTimerDisabled = true
     startTicking()
@@ -711,7 +718,11 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       preStopMesh = await withCheckedContinuation { c in engine.exportPLY(to: file) { c.resume(returning: $0) } }
       guard !closed, phase == .finishingRoom else { return }
       cameraControl.unlock()
-      roomSession.stop(pauseARSession: false)
+      if outdoorMode {
+        await finish(with: nil, error: nil) // no RoomPlan running: save the mesh and photos straight away
+      } else {
+        roomSession.stop(pauseARSession: false)
+      }
     }
   }
 
@@ -753,7 +764,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     Task { @MainActor in await self.finish(with: data, error: error) }
   }
 
-  private func finish(with data: CapturedRoomData, error: Error?) async {
+  private func finish(with data: CapturedRoomData?, error: Error?) async {
     // .scanning: RoomPlan ended on its own (tracking failure, scene too big): keep what it has
     guard !closed, phase == .finishingRoom || phase == .scanning else { return }
     if error != nil { sessionNeedsRestart = true }
@@ -779,12 +790,18 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       usdz: "rooms/room-\(index).usdz", capturedAt: capturedAt, walls: 0, doors: 0, windows: 0, openings: 0, objects: 0)
     // raw capture data first: RoomBuilder can be re-run on it later even if it fails now
     let dataFile = bundle.file("rooms/room-\(index)-data.json")
-    let savedData = await Task.detached(priority: .utility) { () -> Bool in
-      guard let json = try? ScanBundle.encodeRoomData(data) else { return false }
-      return (try? json.write(to: dataFile, options: .atomic)) != nil
-    }.value
-    if savedData { record.data = "rooms/room-\(index)-data.json" }
-    do {
+    if let data {
+      let savedData = await Task.detached(priority: .utility) { () -> Bool in
+        guard let json = try? ScanBundle.encodeRoomData(data) else { return false }
+        return (try? json.write(to: dataFile, options: .atomic)) != nil
+      }.value
+      if savedData { record.data = "rooms/room-\(index)-data.json" }
+    }
+    if data == nil {
+      // outdoor / equipment scan: no room layout, only mesh and photos
+      record.file = ""
+      record.usdz = ""
+    } else if let data { do {
       let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
       try bundle.saveRoom(room, index: index)
       record.walls = room.walls.count
@@ -799,7 +816,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       lastWarning = "RoomPlan couldn't build the layout (\(error.localizedDescription)). The mesh and photos are still saved."
       record.file = "" // no layout for this room; capturedRooms only holds rooms RoomPlan built
       record.usdz = ""
-    }
+    } }
     let meshFile = "mesh/room-\(index).ply"
     var result = preStopMesh
     if case .success(let r)? = result, r.vertices > 0 {} else {
