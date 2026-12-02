@@ -1,0 +1,1104 @@
+import AVFoundation
+import ImageIO
+import Speech
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import Vision
+
+// Clarity Site: the pump station side of the app, per site (a "house" in the scan code).
+//  • Job details: job number, site name, client.
+//  • Walk-around video: film the site and say what is what; the spoken names become context
+//    that the scan's note sheet offers as quick picks.
+//  • Equipment register: pumps, motors, valves, flow meters, panels, gauges, pipe runs, with
+//    automatic tags (P-01, M-01, V-01...), nameplate reading, photos and condition ratings.
+//  • Levels: every level marked in the scans against the datum, in one list.
+//  • PDF register (with photos, levels, condition summary and draft BoQ) and BoQ as CSV.
+// Saved in <site folder>/site/site.json with photos in site/photos and videos in site/videos.
+
+// MARK: - Model
+
+enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
+  case pump, motor, valve, flowMeter, panel, gauge, pipe
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .pump: return "Pump"
+    case .motor: return "Motor"
+    case .valve: return "Valve"
+    case .flowMeter: return "Flow meter"
+    case .panel: return "Panel / MCC"
+    case .gauge: return "Pressure gauge"
+    case .pipe: return "Pipe run"
+    }
+  }
+  var plural: String {
+    switch self {
+    case .pump: return "Pumps"
+    case .motor: return "Motors"
+    case .valve: return "Valves"
+    case .flowMeter: return "Flow meters"
+    case .panel: return "Panels / MCC"
+    case .gauge: return "Pressure gauges"
+    case .pipe: return "Pipe runs"
+    }
+  }
+  var prefix: String {
+    switch self {
+    case .pump: return "P"
+    case .motor: return "M"
+    case .valve: return "V"
+    case .flowMeter: return "FM"
+    case .panel: return "MCC"
+    case .gauge: return "PG"
+    case .pipe: return "L"
+    }
+  }
+  var symbol: String {
+    switch self {
+    case .pump: return "fan"
+    case .motor: return "bolt.circle"
+    case .valve: return "circle.grid.cross"
+    case .flowMeter: return "gauge.with.dots.needle.33percent"
+    case .panel: return "rectangle.split.3x3"
+    case .gauge: return "gauge"
+    case .pipe: return "line.diagonal"
+    }
+  }
+  var fields: [String] {
+    switch self {
+    case .pump: return ["Make", "Model", "Serial", "Flow", "Head", "Power (kW)", "Speed (rpm)"]
+    case .motor: return ["Make", "Frame", "Power (kW)", "Speed (rpm)", "Voltage", "Current (A)"]
+    case .valve: return ["Type", "Pipe OD (mm)", "DN", "PN", "Ends", "Make"]
+    case .flowMeter: return ["Make", "Model", "DN", "Range"]
+    case .panel: return ["Name", "Starters", "Meters", "Supply"]
+    case .gauge: return ["Range", "Connection", "Location"]
+    case .pipe: return ["DN", "Material", "Length (m)", "From", "To"]
+    }
+  }
+}
+
+enum ItemCondition: String, Codable, CaseIterable, Identifiable {
+  case none, good, fair, poor
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .none: return "Not rated"
+    case .good: return "Good"
+    case .fair: return "Fair"
+    case .poor: return "Poor"
+    }
+  }
+  var color: Color {
+    switch self {
+    case .none: return .secondary
+    case .good: return .green
+    case .fair: return .orange
+    case .poor: return .red
+    }
+  }
+}
+
+struct EquipmentItem: Codable, Identifiable, Equatable {
+  var id: String
+  var tag: String
+  var kind: EquipmentKind
+  var values: [String: String] = [:]
+  var location: String = ""
+  var condition: ItemCondition = .none
+  var problem: String = ""
+  var action: String = ""
+  /// site/photos/<name>.jpg
+  var photos: [String] = []
+  var createdAt: Date = Date()
+
+  func value(_ key: String) -> String { (values[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  /// one-line summary for lists and the PDF
+  var summary: String {
+    var parts: [String] = []
+    switch kind {
+    case .pump:
+      parts = [value("Make"), value("Model"), value("Flow"), value("Head"), value("Power (kW)").isEmpty ? "" : value("Power (kW)") + " kW"]
+    case .motor:
+      parts = [value("Make"), value("Power (kW)").isEmpty ? "" : value("Power (kW)") + " kW", value("Speed (rpm)").isEmpty ? "" : value("Speed (rpm)") + " rpm"]
+    case .valve:
+      parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("PN").isEmpty ? "" : "PN" + value("PN"), value("Type")]
+    case .flowMeter:
+      parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("Make"), value("Range")]
+    case .panel:
+      parts = [value("Name"), value("Starters").isEmpty ? "" : value("Starters") + " starters", value("Meters")]
+    case .gauge:
+      parts = [value("Range"), value("Location")]
+    case .pipe:
+      parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("Material"), value("Length (m)").isEmpty ? "" : value("Length (m)") + " m"]
+    }
+    let s = parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    return s.isEmpty ? kind.title : s
+  }
+}
+
+struct WalkVideo: Codable, Identifiable, Equatable {
+  var id: String
+  /// site/videos/<name>.mov
+  var file: String
+  var transcript: String = ""
+  /// names picked out of what was said ("Suction pipe DN150", "Delivery main")
+  var names: [String] = []
+  var createdAt: Date = Date()
+}
+
+struct SiteFile: Codable {
+  var format = "clarity-site/1"
+  var jobNumber = ""
+  var siteName = ""
+  var client = ""
+  var items: [EquipmentItem] = []
+  var videos: [WalkVideo] = []
+}
+
+enum SiteIO {
+  static func folder(_ houseURL: URL) -> URL { houseURL.appendingPathComponent("site", isDirectory: true) }
+  static func file(_ houseURL: URL) -> URL { folder(houseURL).appendingPathComponent("site.json") }
+
+  static func load(_ houseURL: URL) -> SiteFile {
+    guard let data = try? Data(contentsOf: file(houseURL)) else { return SiteFile() }
+    let d = JSONDecoder()
+    d.dateDecodingStrategy = .iso8601
+    return (try? d.decode(SiteFile.self, from: data)) ?? SiteFile()
+  }
+
+  static func save(_ site: SiteFile, _ houseURL: URL) throws {
+    try FileManager.default.createDirectory(at: folder(houseURL), withIntermediateDirectories: true)
+    let e = JSONEncoder()
+    e.outputFormatting = [.prettyPrinted, .sortedKeys]
+    e.dateEncodingStrategy = .iso8601
+    try e.encode(site).write(to: file(houseURL), options: .atomic)
+  }
+
+  /// names from the walk-around videos, for the scan's note sheet
+  static func contextNames(_ houseURL: URL) -> [String] {
+    var seen = Set<String>()
+    var out: [String] = []
+    for v in load(houseURL).videos {
+      for n in v.names where !n.isEmpty && !seen.contains(n.lowercased()) {
+        seen.insert(n.lowercased())
+        out.append(n)
+      }
+    }
+    return out
+  }
+
+  /// only our own relative paths: site files can come from imported folders
+  static func isSafe(_ path: String) -> Bool {
+    (path.hasPrefix("photos/") || path.hasPrefix("videos/")) && !path.contains("..") && !path.contains("\\")
+  }
+
+  static func newID() -> String {
+    let f = DateFormatter()
+    f.dateFormat = "yyyyMMdd-HHmmss"
+    return f.string(from: Date()) + "-" + String(UUID().uuidString.prefix(4))
+  }
+}
+
+// MARK: - Store
+
+@MainActor
+final class SiteStore: ObservableObject {
+  let houseURL: URL
+  @Published var site: SiteFile
+  @Published var error: String?
+
+  init(houseURL: URL, fallbackName: String) {
+    self.houseURL = houseURL
+    var s = SiteIO.load(houseURL)
+    if s.siteName.isEmpty { s.siteName = fallbackName }
+    site = s
+  }
+
+  var folder: URL { SiteIO.folder(houseURL) }
+
+  func save() {
+    do { try SiteIO.save(site, houseURL) } catch { self.error = "Couldn't save: \(error.localizedDescription)" }
+  }
+
+  func items(_ kind: EquipmentKind) -> [EquipmentItem] { site.items.filter { $0.kind == kind }.sorted { $0.tag.localizedStandardCompare($1.tag) == .orderedAscending } }
+
+  func nextTag(_ kind: EquipmentKind) -> String {
+    let used = site.items.filter { $0.kind == kind }.compactMap { Int($0.tag.split(separator: "-").last ?? "") }
+    return String(format: "%@-%02d", kind.prefix, (used.max() ?? 0) + 1)
+  }
+
+  func upsert(_ item: EquipmentItem) {
+    if let i = site.items.firstIndex(where: { $0.id == item.id }) { site.items[i] = item } else { site.items.append(item) }
+    save()
+  }
+
+  func delete(_ item: EquipmentItem) {
+    for p in item.photos where SiteIO.isSafe(p) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(p)) }
+    site.items.removeAll { $0.id == item.id }
+    save()
+  }
+
+  func savePhoto(_ image: UIImage) -> String? {
+    let name = "photos/\(SiteIO.newID()).jpg"
+    let url = folder.appendingPathComponent(name)
+    do {
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      guard let data = image.resized(maxEdge: 2000).jpegData(compressionQuality: 0.82) else { return nil }
+      try data.write(to: url, options: .atomic)
+      return name
+    } catch {
+      self.error = "Photo not saved: \(error.localizedDescription)"
+      return nil
+    }
+  }
+
+  func image(_ path: String) -> UIImage? {
+    guard SiteIO.isSafe(path) else { return nil }
+    return UIImage(contentsOfFile: folder.appendingPathComponent(path).path)
+  }
+
+  func upsert(_ video: WalkVideo) {
+    if let i = site.videos.firstIndex(where: { $0.id == video.id }) { site.videos[i] = video } else { site.videos.append(video) }
+    save()
+  }
+
+  func delete(_ video: WalkVideo) {
+    if SiteIO.isSafe(video.file) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(video.file)) }
+    site.videos.removeAll { $0.id == video.id }
+    save()
+  }
+
+  /// copy a recorded video into the site folder
+  func importVideo(_ source: URL) -> String? {
+    let name = "videos/\(SiteIO.newID()).\(source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased())"
+    let url = folder.appendingPathComponent(name)
+    do {
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try FileManager.default.copyItem(at: source, to: url)
+      return name
+    } catch {
+      self.error = "Video not saved: \(error.localizedDescription)"
+      return nil
+    }
+  }
+}
+
+// MARK: - Levels (from the scan notes)
+
+struct SiteLevel: Identifiable {
+  var id: String
+  var text: String
+  var millimetres: Float
+  var datum: Bool
+  var room: String
+  var session: String
+}
+
+enum SiteLevels {
+  static func all(_ house: HouseProject) -> [SiteLevel] {
+    var out: [SiteLevel] = []
+    for s in house.sessions.sorted(by: { $0.startedAt < $1.startedAt }) {
+      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level {
+        out.append(SiteLevel(id: s.id + n.id, text: n.text, millimetres: n.level ?? 0, datum: n.datum ?? false,
+                             room: n.roomName, session: s.startedAt.formatted(date: .abbreviated, time: .shortened)))
+      }
+    }
+    return out
+  }
+
+  static func format(_ mm: Float) -> String {
+    let v = Int(mm.rounded())
+    return v == 0 ? "0" : (v > 0 ? "+\(v)" : "\u{2212}\(-v)")
+  }
+}
+
+// MARK: - Pipe size from outside diameter
+
+enum PipeSizes {
+  /// DN and the outside diameters it can have (steel, PVC/HDPE, ductile iron), mm
+  static let table: [(dn: Int, od: [Double])] = [
+    (25, [33.7, 32]), (32, [42.4, 40]), (40, [48.3, 50]), (50, [60.3, 63, 66]), (65, [76.1, 75, 82]),
+    (80, [88.9, 90, 98]), (100, [114.3, 110, 118]), (125, [139.7, 125, 144]), (150, [168.3, 160, 170]),
+    (200, [219.1, 200, 225, 222]), (250, [273.0, 250, 274]), (300, [323.9, 315, 326]),
+    (350, [355.6, 355, 378]), (400, [406.4, 400, 429]), (450, [457.0, 450, 480]), (500, [508.0, 500, 532]),
+  ]
+
+  /// nearest DN for a measured OD, if it is within 6 %
+  static func suggest(od: Double) -> (dn: Int, matched: Double)? {
+    var best: (Int, Double, Double)?
+    for row in table { for o in row.od {
+      let err = abs(o - od) / o
+      if best == nil || err < best!.2 { best = (row.dn, o, err) }
+    } }
+    guard let b = best, b.2 <= 0.06 else { return nil }
+    return (b.0, b.1)
+  }
+}
+
+// MARK: - Nameplate reading
+
+enum Nameplate {
+  static func read(_ image: UIImage) async -> [String] {
+    guard let cg = image.cgImage else { return [] }
+    let orientation = CGImagePropertyOrientation(image.imageOrientation)
+    return await Task.detached(priority: .userInitiated) {
+      let req = VNRecognizeTextRequest()
+      req.recognitionLevel = .accurate
+      req.usesLanguageCorrection = false
+      let handler = VNImageRequestHandler(cgImage: cg, orientation: orientation, options: [:])
+      try? handler.perform([req])
+      let found = (req.results ?? []).filter { ($0.topCandidates(1).first?.confidence ?? 0) > 0.3 }
+        .sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+      return found.compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }.value
+  }
+
+  /// map recognised lines onto the item's fields (only fields that are still empty are filled)
+  static func map(_ lines: [String], kind: EquipmentKind) -> [String: String] {
+    let all = lines.joined(separator: "\n")
+    var out: [String: String] = [:]
+    func first(_ pattern: String, _ group: Int = 1) -> String? {
+      guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+      let ns = all as NSString
+      guard let m = re.firstMatch(in: all, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > group,
+            m.range(at: group).location != NSNotFound else { return nil }
+      return ns.substring(with: m.range(at: group)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let num = "(\\d+(?:[.,]\\d+)?)"
+    if let v = first(num + "\\s*kW\\b") { out["Power (kW)"] = v }
+    if let v = first("(\\d{3,4})\\s*(?:rpm|r/min|min-1|1/min|min⁻¹)") { out["Speed (rpm)"] = v }
+    if let v = first(num + "\\s*(l/s|lps|m3/h|m³/h|m3/hr)", 0) { out["Flow"] = v }
+    if let v = first("(?:head|H)\\s*[:=]?\\s*" + num + "\\s*m\\b") { out["Head"] = v + " m" }
+    if let v = first("(?:model|type)\\s*[:.]?\\s*([A-Z0-9][A-Z0-9 ./-]{1,24})") { out["Model"] = v }
+    if let v = first("(?:serial|s/n|ser\\.?\\s*no\\.?)\\s*[:.]?\\s*([A-Z0-9][A-Z0-9./-]{2,24})") { out["Serial"] = v }
+    if let v = first("(\\d{3})\\s*V\\b") { out["Voltage"] = v + " V" }
+    if let v = first(num + "\\s*A\\b") { out["Current (A)"] = v }
+    if let v = first("\\bDN\\s*(\\d{2,4})\\b") { out["DN"] = v }
+    if let v = first("\\bPN\\s*(\\d{1,2})\\b") { out["PN"] = v }
+    if let v = first("\\bframe\\s*[:.]?\\s*([0-9]{2,3}[A-Z]{0,2})") { out["Frame"] = v }
+    // the make is usually the top line in capitals without numbers
+    if let make = lines.first(where: { l in l.count >= 3 && l == l.uppercased() && l.rangeOfCharacter(from: .decimalDigits) == nil && l.rangeOfCharacter(from: .letters) != nil }) {
+      out["Make"] = make.capitalized
+    }
+    let allowed = Set(kind.fields)
+    return out.filter { allowed.contains($0.key) }
+  }
+}
+
+extension CGImagePropertyOrientation {
+  init(_ o: UIImage.Orientation) {
+    switch o {
+    case .up: self = .up
+    case .down: self = .down
+    case .left: self = .left
+    case .right: self = .right
+    case .upMirrored: self = .upMirrored
+    case .downMirrored: self = .downMirrored
+    case .leftMirrored: self = .leftMirrored
+    case .rightMirrored: self = .rightMirrored
+    @unknown default: self = .up
+    }
+  }
+}
+
+extension UIImage {
+  func resized(maxEdge: CGFloat) -> UIImage {
+    let m = max(size.width, size.height)
+    guard m > maxEdge else { return self }
+    let s = maxEdge / m
+    let target = CGSize(width: (size.width * s).rounded(), height: (size.height * s).rounded())
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    return UIGraphicsImageRenderer(size: target, format: format).image { _ in draw(in: CGRect(origin: .zero, size: target)) }
+  }
+}
+
+// MARK: - Walk-around video transcription
+
+enum WalkTranscriber {
+  static func transcribe(_ video: URL) async throws -> String {
+    let status = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+      SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+    }
+    guard status == .authorized else { throw SiteError("Speech recognition is off. Allow it in Settings › Clarity Site.") }
+    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-ZA")) ?? SFSpeechRecognizer(), recognizer.isAvailable else {
+      throw SiteError("Speech recognition isn't available right now.")
+    }
+    let audio = try await extractAudio(video)
+    defer { try? FileManager.default.removeItem(at: audio) }
+    let request = SFSpeechURLRecognitionRequest(url: audio)
+    request.shouldReportPartialResults = false
+    if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+    request.addsPunctuation = true
+    let box = TaskBox()
+    return try await withCheckedThrowingContinuation { c in
+      var done = false
+      box.task = recognizer.recognitionTask(with: request) { result, error in
+        if done { return }
+        if let error {
+          done = true
+          box.task = nil
+          c.resume(throwing: error)
+        } else if let result, result.isFinal {
+          done = true
+          box.task = nil
+          c.resume(returning: result.bestTranscription.formattedString)
+        }
+      }
+    }
+  }
+
+  private static func extractAudio(_ video: URL) async throws -> URL {
+    let asset = AVURLAsset(url: video)
+    let out = FileManager.default.temporaryDirectory.appendingPathComponent("walk-\(UUID().uuidString).m4a")
+    guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+      throw SiteError("The video's sound couldn't be read.")
+    }
+    export.outputURL = out
+    export.outputFileType = .m4a
+    await export.export()
+    guard export.status == .completed else { throw SiteError(export.error?.localizedDescription ?? "The video's sound couldn't be read.") }
+    return out
+  }
+
+  /// pick out "that is the suction pipe, DN150" style phrases
+  static func names(from transcript: String) -> [String] {
+    let markers = ["that is the ", "that's the ", "this is the ", "this is our ", "here is the ", "here's the ", "that is our ", "these are the ", "those are the "]
+    var starts: [Range<String.Index>] = []
+    for m in markers {
+      var from = transcript.startIndex
+      while let r = transcript.range(of: m, options: .caseInsensitive, range: from..<transcript.endIndex) {
+        starts.append(r)
+        from = r.upperBound
+      }
+    }
+    starts.sort { $0.lowerBound < $1.lowerBound }
+    var names: [String] = []
+    for (i, r) in starts.enumerated() {
+      let end = i + 1 < starts.count ? starts[i + 1].lowerBound : transcript.endIndex
+      guard r.upperBound <= end else { continue }
+      var phrase = String(transcript[r.upperBound..<end])
+      if let cut = phrase.firstIndex(where: { ".?!".contains($0) }) { phrase = String(phrase[..<cut]) }
+      phrase = phrase.replacingOccurrences(of: "(?i)[ ,]+(and|then|so|okay|ok)$", with: "", options: .regularExpression)
+        .trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-"))
+      phrase = phrase.replacingOccurrences(of: "(?i)\\bd\\s*n\\s*(\\d)", with: "DN$1", options: .regularExpression)
+      guard phrase.count >= 3, phrase.count <= 60 else { continue }
+      names.append(phrase.prefix(1).uppercased() + phrase.dropFirst())
+    }
+    return names
+  }
+}
+
+/// keeps the recognition task alive until it finishes
+final class TaskBox { var task: SFSpeechRecognitionTask? }
+
+struct SiteError: LocalizedError {
+  let message: String
+  init(_ m: String) { message = m }
+  var errorDescription: String? { message }
+}
+
+// MARK: - Camera picker (photo or video)
+
+struct CameraPicker: UIViewControllerRepresentable {
+  enum Mode { case photo, video }
+  let mode: Mode
+  let onPhoto: (UIImage) -> Void
+  let onVideo: (URL) -> Void
+  let onDone: () -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  func makeUIViewController(context: Context) -> UIImagePickerController {
+    let p = UIImagePickerController()
+    p.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+    if mode == .video {
+      p.mediaTypes = [UTType.movie.identifier]
+      if p.sourceType == .camera {
+        p.cameraCaptureMode = .video
+        p.videoQuality = .typeMedium
+        p.videoMaximumDuration = 600
+      }
+    } else {
+      p.mediaTypes = [UTType.image.identifier]
+    }
+    p.delegate = context.coordinator
+    return p
+  }
+
+  func updateUIViewController(_ vc: UIImagePickerController, context: Context) {}
+
+  final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    let parent: CameraPicker
+    init(_ p: CameraPicker) { parent = p }
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+      if let url = info[.mediaURL] as? URL { parent.onVideo(url) }
+      else if let image = info[.originalImage] as? UIImage { parent.onPhoto(image) }
+      parent.onDone()
+    }
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.onDone() }
+  }
+}
+
+// MARK: - Hub (entry from the site screen)
+
+struct SiteHubLink: View {
+  let house: HouseProject
+  var body: some View {
+    NavigationLink {
+      SiteHubScreen(house: house)
+    } label: {
+      HStack(spacing: 14) {
+        Image(systemName: "list.clipboard").font(.title2).foregroundStyle(Fieldwork.orange).frame(width: 36)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Site register").font(.headline).foregroundStyle(Fieldwork.ink)
+          Text("Job details, walk-around video, equipment, levels, PDF").font(.footnote).foregroundStyle(Fieldwork.secondary)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Fieldwork.secondary)
+      }.padding(.vertical, 18).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+}
+
+struct SiteShare: Identifiable {
+  let id = UUID()
+  let url: URL
+}
+
+struct SiteHubScreen: View {
+  let house: HouseProject
+  @StateObject private var store: SiteStore
+  @State private var adding: EquipmentKind?
+  @State private var editing: EquipmentItem?
+  @State private var share: SiteShare?
+  @State private var busy = false
+  @State private var levels: [SiteLevel] = []
+
+  init(house: HouseProject) {
+    self.house = house
+    _store = StateObject(wrappedValue: SiteStore(houseURL: house.url, fallbackName: house.name))
+  }
+
+  var body: some View {
+    List {
+      Section("Job") {
+        TextField("Job number (e.g. J2513)", text: $store.site.jobNumber).textInputAutocapitalization(.characters)
+        TextField("Site name", text: $store.site.siteName)
+        TextField("Client", text: $store.site.client)
+      }
+      Section {
+        NavigationLink {
+          WalkVideosScreen(store: store)
+        } label: {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Walk-around video")
+              Text(store.site.videos.isEmpty ? "Film the site first and say what is what" : "\(store.site.videos.count) video\(store.site.videos.count == 1 ? "" : "s") · \(SiteIO.contextNames(house.url).count) names for the scan")
+                .font(.caption).foregroundStyle(.secondary)
+            }
+          } icon: { Image(systemName: "video.badge.waveform") }
+        }
+      } footer: { Text("Names you say in the video show up as quick picks when you add notes during the scan.") }
+
+      Section {
+        Menu {
+          ForEach(EquipmentKind.allCases) { k in
+            Button { adding = k } label: { Label(k.title, systemImage: k.symbol) }
+          }
+        } label: { Label("Add equipment", systemImage: "plus.circle.fill").font(.headline) }
+      }
+
+      ForEach(EquipmentKind.allCases) { kind in
+        let list = store.items(kind)
+        if !list.isEmpty {
+          Section(kind.plural) {
+            ForEach(list) { item in
+              Button { editing = item } label: { row(item) }.buttonStyle(.plain)
+                .swipeActions { Button("Delete", role: .destructive) { store.delete(item) } }
+            }
+          }
+        }
+      }
+
+      Section("Levels from the scans") {
+        if levels.isEmpty {
+          Text("In the scan, aim the crosshair at the floor and tap Level to set the datum, then tap Level on pipe bottoms, the wet well floor or the water.")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+        ForEach(levels) { l in
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(l.text).font(.subheadline)
+              Text("\(l.room) · \(l.session)").font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(l.datum ? "Datum 0" : SiteLevels.format(l.millimetres) + " mm").font(.subheadline.monospacedDigit().weight(.semibold))
+          }
+        }
+      }
+
+      Section {
+        Button { exportPDF() } label: { Label("Export PDF register", systemImage: "doc.richtext") }
+        Button { exportBoQ() } label: { Label("Draft BoQ (CSV for the quote)", systemImage: "tablecells") }
+      } footer: {
+        Text("The PDF has the register with photos, levels, condition summary and a draft bill of quantities. Prices are added at the office from the supplier list.")
+      }
+    }
+    .navigationTitle(store.site.jobNumber.isEmpty ? "Site register" : store.site.jobNumber)
+    .navigationBarTitleDisplayMode(.inline)
+    .onChange(of: store.site.jobNumber) { _, _ in store.save() }
+    .onChange(of: store.site.siteName) { _, _ in store.save() }
+    .onChange(of: store.site.client) { _, _ in store.save() }
+    .onAppear { levels = SiteLevels.all(house) }
+    .overlay { if busy { ProgressView("Making the PDF…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+    .sheet(item: $adding) { kind in
+      ItemEditor(store: store, item: EquipmentItem(id: SiteIO.newID(), tag: store.nextTag(kind), kind: kind))
+    }
+    .sheet(item: $editing) { item in ItemEditor(store: store, item: item) }
+    .sheet(item: $share) { s in ShareSheet(items: [s.url]) }
+    .alert("Something went wrong", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+      Button("OK") { store.error = nil }
+    } message: { Text(store.error ?? "") }
+  }
+
+  private func row(_ item: EquipmentItem) -> some View {
+    HStack(spacing: 12) {
+      Text(item.tag).font(.subheadline.monospaced().weight(.bold)).foregroundStyle(.white)
+        .padding(.horizontal, 8).padding(.vertical, 4).background(Color(red: 0.08, green: 0.34, blue: 0.63), in: RoundedRectangle(cornerRadius: 6))
+      VStack(alignment: .leading, spacing: 2) {
+        Text(item.summary).font(.subheadline).lineLimit(2)
+        if !item.location.isEmpty { Text(item.location).font(.caption).foregroundStyle(.secondary) }
+      }
+      Spacer()
+      if item.condition != .none {
+        Text(item.condition.title).font(.caption.weight(.bold)).foregroundStyle(item.condition.color)
+      }
+      if !item.photos.isEmpty { Image(systemName: "photo").font(.caption).foregroundStyle(.secondary) }
+    }.contentShape(Rectangle())
+  }
+
+  private func exportPDF() {
+    busy = true
+    let site = store.site
+    let lv = levels
+    let folder = store.folder
+    Task {
+      let url = SiteReport.pdf(site: site, levels: lv, folder: folder)
+      busy = false
+      if let url { share = SiteShare(url: url) } else { store.error = "The PDF couldn't be made." }
+    }
+  }
+
+  private func exportBoQ() {
+    let rows = SiteReport.boq(store.site)
+    var csv = "Item,Qty,Unit,From\n"
+    for r in rows { csv += "\"\(r.item)\",\(r.qty),\(r.unit),\"\(r.source)\"\n" }
+    let name = (store.site.jobNumber.isEmpty ? "Site" : store.site.jobNumber) + " draft BoQ.csv"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    do { try csv.write(to: url, atomically: true, encoding: .utf8); share = SiteShare(url: url) }
+    catch { store.error = error.localizedDescription }
+  }
+}
+
+// MARK: - Item editor
+
+struct ItemEditor: View {
+  @ObservedObject var store: SiteStore
+  @State var item: EquipmentItem
+  @Environment(\.dismiss) private var dismiss
+  @State private var camera: CameraPicker.Mode?
+  @State private var readingPlate = false
+  @State private var plateLines: [String] = []
+  @State private var plateMode = false
+
+  init(store: SiteStore, item: EquipmentItem) {
+    self.store = store
+    _item = State(initialValue: item)
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          HStack {
+            Text("Tag")
+            Spacer()
+            TextField("Tag", text: $item.tag).multilineTextAlignment(.trailing).font(.body.monospaced().weight(.bold))
+              .textInputAutocapitalization(.characters)
+          }
+          TextField("Where (e.g. Pump 1 delivery)", text: $item.location)
+        }
+        Section {
+          Button {
+            plateMode = true
+            camera = .photo
+          } label: { Label(readingPlate ? "Reading…" : "Read nameplate", systemImage: "text.viewfinder") }
+            .disabled(readingPlate)
+          if !plateLines.isEmpty {
+            DisclosureGroup("Text found (\(plateLines.count) lines)") {
+              Text(plateLines.joined(separator: "\n")).font(.caption.monospaced())
+            }
+          }
+        } footer: { Text("Take a photo of the plate. Fields that are still empty are filled from it; check them before saving.") }
+
+        Section(item.kind.title) {
+          ForEach(item.kind.fields, id: \.self) { key in
+            HStack {
+              Text(key).foregroundStyle(.secondary)
+              Spacer()
+              TextField(key, text: Binding(get: { item.values[key] ?? "" }, set: { item.values[key] = $0 }))
+                .multilineTextAlignment(.trailing)
+                .keyboardType(isNumeric(key) ? .decimalPad : .default)
+            }
+          }
+          if item.kind == .valve, let od = Double(item.value("Pipe OD (mm)").replacingOccurrences(of: ",", with: ".")), od > 0 {
+            if let s = PipeSizes.suggest(od: od) {
+              Button {
+                item.values["DN"] = String(s.dn)
+                if item.value("PN").isEmpty { item.values["PN"] = "16" }
+              } label: { Label("Pipe OD \(Int(od)) mm suggests DN\(s.dn) – use it", systemImage: "wand.and.stars") }
+            } else {
+              Text("No standard size within 6 % of \(Int(od)) mm. Check the measurement.").font(.footnote).foregroundStyle(.orange)
+            }
+          }
+          if item.kind == .valve {
+            Text("Order name: \(valveName)").font(.footnote.monospaced()).foregroundStyle(.secondary)
+          }
+        }
+
+        Section("Condition") {
+          Picker("Rating", selection: $item.condition) {
+            ForEach(ItemCondition.allCases) { Text($0.title).tag($0) }
+          }.pickerStyle(.segmented)
+          if item.condition != .none && item.condition != .good {
+            TextField("What is wrong", text: $item.problem, axis: .vertical)
+            TextField("Action (e.g. replace gasket and bolt set)", text: $item.action, axis: .vertical)
+          }
+        }
+
+        Section("Photos") {
+          if !item.photos.isEmpty {
+            ScrollView(.horizontal) {
+              HStack {
+                ForEach(item.photos, id: \.self) { p in
+                  if let img = store.image(p) {
+                    Image(uiImage: img).resizable().scaledToFill().frame(width: 110, height: 110).clipped()
+                      .clipShape(RoundedRectangle(cornerRadius: 8))
+                      .contextMenu { Button("Remove photo", role: .destructive) { item.photos.removeAll { $0 == p } } }
+                  }
+                }
+              }
+            }
+          }
+          Button { plateMode = false; camera = .photo } label: { Label("Add photo", systemImage: "camera") }
+        }
+      }
+      .navigationTitle(item.tag)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") {
+            store.upsert(item)
+            dismiss()
+          }
+        }
+      }
+      .fullScreenCover(item: Binding(get: { camera.map { CameraBox(mode: $0) } }, set: { camera = $0?.mode })) { box in
+        CameraPicker(mode: box.mode, onPhoto: { image in gotPhoto(image) }, onVideo: { _ in }, onDone: { camera = nil }).ignoresSafeArea()
+      }
+    }
+  }
+
+  private var valveName: String {
+    var parts: [String] = []
+    if !item.value("DN").isEmpty { parts.append("DN" + item.value("DN")) }
+    if !item.value("PN").isEmpty { parts.append("PN" + item.value("PN")) }
+    if !item.value("Ends").isEmpty { parts.append(item.value("Ends").uppercased()) }
+    let type = item.value("Type").uppercased()
+    parts.append(type.isEmpty ? "VALVE" : (type.contains("VALVE") ? type : type + " VALVE"))
+    return parts.joined(separator: " ")
+  }
+
+  private func isNumeric(_ key: String) -> Bool {
+    ["Power (kW)", "Speed (rpm)", "Pipe OD (mm)", "DN", "PN", "Length (m)", "Current (A)", "Starters"].contains(key)
+  }
+
+  private func gotPhoto(_ image: UIImage) {
+    if let p = store.savePhoto(image) { item.photos.append(p) }
+    guard plateMode else { return }
+    readingPlate = true
+    Task {
+      let lines = await Nameplate.read(image)
+      plateLines = lines
+      for (k, v) in Nameplate.map(lines, kind: item.kind) where item.value(k).isEmpty { item.values[k] = v }
+      readingPlate = false
+      if lines.isEmpty { store.error = "No text found on the photo. Get closer so the plate fills the picture, and keep it sharp." }
+    }
+  }
+}
+
+private struct CameraBox: Identifiable {
+  let mode: CameraPicker.Mode
+  var id: String { mode == .photo ? "photo" : "video" }
+}
+
+// MARK: - Walk-around videos
+
+struct WalkVideosScreen: View {
+  @ObservedObject var store: SiteStore
+  @State private var recording = false
+  @State private var working: String?
+  @State private var newName = ""
+
+  var body: some View {
+    List {
+      Section {
+        Button { recording = true } label: { Label("Record walk-around video", systemImage: "video.fill").font(.headline) }
+      } footer: {
+        Text("Walk the site and talk: \u{201C}That is the suction pipe, DN150. That is the delivery main going out to the road.\u{201D} The app turns your words into text on the phone and keeps the names for the scan.")
+      }
+      if let working { Section { HStack { ProgressView(); Text(working).padding(.leading, 8) } } }
+      ForEach(store.site.videos.sorted { $0.createdAt > $1.createdAt }) { v in
+        Section(v.createdAt.formatted(date: .abbreviated, time: .shortened)) {
+          if v.transcript.isEmpty {
+            Text("No words picked up yet.").font(.footnote).foregroundStyle(.secondary)
+            Button("Transcribe again") { transcribe(v) }
+          } else {
+            DisclosureGroup("What was said") { Text(v.transcript).font(.footnote) }
+          }
+          ForEach(v.names, id: \.self) { n in
+            Label(n, systemImage: "tag").swipeActions {
+              Button("Remove", role: .destructive) { var c = v; c.names.removeAll { $0 == n }; store.upsert(c) }
+            }
+          }
+          HStack {
+            TextField("Add a name (e.g. Suction pipe DN150)", text: $newName)
+            Button("Add") {
+              let n = newName.trimmingCharacters(in: .whitespaces)
+              guard !n.isEmpty else { return }
+              var c = v; c.names.append(n); store.upsert(c); newName = ""
+            }
+          }
+          Button("Delete video", role: .destructive) { store.delete(v) }
+        }
+      }
+    }
+    .navigationTitle("Walk-around video")
+    .navigationBarTitleDisplayMode(.inline)
+    .fullScreenCover(isPresented: $recording) {
+      CameraPicker(mode: .video, onPhoto: { _ in }, onVideo: { url in gotVideo(url) }, onDone: { recording = false }).ignoresSafeArea()
+    }
+  }
+
+  private func gotVideo(_ url: URL) {
+    guard let file = store.importVideo(url) else { return }
+    let v = WalkVideo(id: SiteIO.newID(), file: file)
+    store.upsert(v)
+    transcribe(v)
+  }
+
+  private func transcribe(_ v: WalkVideo) {
+    working = "Listening to the video…"
+    let url = store.folder.appendingPathComponent(v.file)
+    Task {
+      do {
+        let text = try await WalkTranscriber.transcribe(url)
+        var c = v
+        c.transcript = text
+        let found = WalkTranscriber.names(from: text)
+        for n in found where !c.names.contains(n) { c.names.append(n) }
+        store.upsert(c)
+        if found.isEmpty { store.error = "No \u{201C}that is the…\u{201D} phrases found. Add the names by hand below the video." }
+      } catch {
+        store.error = "Transcribing failed: \(error.localizedDescription)"
+      }
+      working = nil
+    }
+  }
+}
+
+// MARK: - Report (PDF + BoQ)
+
+enum SiteReport {
+  struct BoQRow { var item: String; var qty: String; var unit: String; var source: String }
+
+  static func boq(_ site: SiteFile) -> [BoQRow] {
+    var counts: [String: (Double, String, [String])] = [:]
+    var order: [String] = []
+    func add(_ key: String, _ qty: Double, _ unit: String, _ tag: String) {
+      if counts[key] == nil { order.append(key); counts[key] = (0, unit, []) }
+      counts[key]!.0 += qty
+      counts[key]!.2.append(tag)
+    }
+    for i in site.items.sorted(by: { $0.tag.localizedStandardCompare($1.tag) == .orderedAscending }) {
+      switch i.kind {
+      case .valve:
+        let dn = i.value("DN"), pn = i.value("PN")
+        let type = i.value("Type").isEmpty ? "valve" : i.value("Type").lowercased() + (i.value("Type").lowercased().contains("valve") ? "" : " valve")
+        add("\(dn.isEmpty ? "" : "DN\(dn) ")\(pn.isEmpty ? "" : "PN\(pn) ")\(type)", 1, "no", i.tag)
+        if !dn.isEmpty { add("DN\(dn) gasket and bolt set", 2, "no", i.tag) }
+      case .pump: add(["Pump", i.value("Make"), i.value("Model")].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
+      case .motor: add(["Motor", i.value("Power (kW)").isEmpty ? "" : i.value("Power (kW)") + " kW", i.value("Speed (rpm)").isEmpty ? "" : i.value("Speed (rpm)") + " rpm"].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
+      case .flowMeter: add("\(i.value("DN").isEmpty ? "" : "DN\(i.value("DN")) ")flow meter", 1, "no", i.tag)
+      case .gauge: add("Pressure gauge \(i.value("Range"))".trimmingCharacters(in: .whitespaces), 1, "no", i.tag)
+      case .panel: add("Panel / MCC \(i.value("Name"))".trimmingCharacters(in: .whitespaces), 1, "no", i.tag)
+      case .pipe:
+        let len = Double(i.value("Length (m)").replacingOccurrences(of: ",", with: ".")) ?? 0
+        add("\(i.value("DN").isEmpty ? "" : "DN\(i.value("DN")) ")\(i.value("Material").isEmpty ? "" : i.value("Material") + " ")pipe", len, "m", i.tag)
+      }
+      if (i.condition == .fair || i.condition == .poor) && !i.action.isEmpty {
+        add("Repair \(i.tag): \(i.action)", 1, "item", i.tag)
+      }
+    }
+    return order.map { k in
+      let c = counts[k]!
+      let q = c.0 == c.0.rounded() ? String(Int(c.0)) : String(format: "%.1f", c.0)
+      return BoQRow(item: k, qty: q, unit: c.1, source: c.2.joined(separator: " "))
+    }
+  }
+
+  static func pdf(site: SiteFile, levels: [SiteLevel], folder: URL) -> URL? {
+    let page = CGRect(x: 0, y: 0, width: 595, height: 842)
+    let margin: CGFloat = 40
+    let blue = UIColor(red: 0.08, green: 0.34, blue: 0.63, alpha: 1)
+    let grey = UIColor(white: 0.4, alpha: 1)
+    let name = (site.jobNumber.isEmpty ? "Site" : site.jobNumber) + " equipment register.pdf"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    let fmt = UIGraphicsPDFRendererFormat()
+    fmt.documentInfo = [kCGPDFContextTitle as String: "Equipment register \(site.jobNumber) \(site.siteName)", kCGPDFContextCreator as String: "Clarity Site"]
+    let renderer = UIGraphicsPDFRenderer(bounds: page, format: fmt)
+    let items = site.items.sorted { ($0.kind.rawValue, $0.tag) < ($1.kind.rawValue, $1.tag) }
+
+    func attrs(_ size: CGFloat, _ weight: UIFont.Weight = .regular, _ color: UIColor = .black) -> [NSAttributedString.Key: Any] {
+      [.font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]
+    }
+    func draw(_ s: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ a: [NSAttributedString.Key: Any]) -> CGFloat {
+      let str = NSAttributedString(string: s, attributes: a)
+      let r = str.boundingRect(with: CGSize(width: w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+      str.draw(with: CGRect(x: x, y: y, width: w, height: ceil(r.height)), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+      return ceil(r.height)
+    }
+
+    do {
+      try renderer.writePDF(to: url) { ctx in
+        var y: CGFloat = 0
+        var pageNo = 0
+        func newPage() {
+          ctx.beginPage()
+          pageNo += 1
+          _ = draw("CLARITY", margin, 24, 200, attrs(14, .heavy, blue))
+          _ = draw("\(site.jobNumber)  \(site.siteName)   ·   page \(pageNo)", margin + 200, 27, page.width - 2 * margin - 200, attrs(9, .regular, grey))
+          UIColor(white: 0.8, alpha: 1).setFill()
+          UIRectFill(CGRect(x: margin, y: 46, width: page.width - 2 * margin, height: 0.7))
+          y = 62
+        }
+        func ensure(_ h: CGFloat) { if y + h > page.height - margin { newPage() } }
+        func heading(_ s: String) { ensure(40); y += 6; y += draw(s, margin, y, 500, attrs(16, .bold, blue)) + 8 }
+
+        // cover
+        newPage()
+        y = 140
+        y += draw("Equipment register", margin, y, 500, attrs(30, .heavy)) + 10
+        y += draw(site.siteName.isEmpty ? "Site" : site.siteName, margin, y, 500, attrs(18, .semibold, blue)) + 6
+        if !site.jobNumber.isEmpty { y += draw("Job \(site.jobNumber)", margin, y, 500, attrs(13)) + 4 }
+        if !site.client.isEmpty { y += draw("Client: \(site.client)", margin, y, 500, attrs(13)) + 4 }
+        y += draw(Date().formatted(date: .long, time: .omitted), margin, y, 500, attrs(12, .regular, grey)) + 24
+        for k in EquipmentKind.allCases {
+          let n = items.filter { $0.kind == k }.count
+          if n > 0 { y += draw("\(k.plural): \(n)", margin, y, 500, attrs(12)) + 3 }
+        }
+        y += 18
+        _ = draw("Made with Clarity Site from the site scan and walk-around. Check sizes on site before ordering.", margin, y, 500, attrs(9, .regular, grey))
+
+        // register table
+        newPage()
+        heading("Register")
+        let cols: [CGFloat] = [margin, margin + 60, margin + 150, margin + 430]
+        func header() {
+          _ = draw("Tag", cols[0], y, 60, attrs(9, .bold, grey)); _ = draw("Item", cols[1], y, 90, attrs(9, .bold, grey))
+          _ = draw("Details", cols[2], y, 280, attrs(9, .bold, grey)); _ = draw("Condition", cols[3], y, 90, attrs(9, .bold, grey))
+          y += 16
+        }
+        header()
+        for i in items {
+          let details = i.summary + (i.location.isEmpty ? "" : " — " + i.location)
+          let h = max(14, NSAttributedString(string: details, attributes: attrs(10)).boundingRect(with: CGSize(width: 270, height: 999), options: .usesLineFragmentOrigin, context: nil).height) + 6
+          if y + h > page.height - margin { newPage(); header() }
+          _ = draw(i.tag, cols[0], y, 60, attrs(10, .bold, blue)); _ = draw(i.kind.title, cols[1], y, 90, attrs(10))
+          _ = draw(details, cols[2], y, 270, attrs(10)); _ = draw(i.condition == .none ? "–" : i.condition.title, cols[3], y, 90, attrs(10, .semibold))
+          y += h
+        }
+
+        // items with photos
+        heading("Items and photos")
+        for i in items {
+          let photo = i.photos.first.flatMap { p -> UIImage? in SiteIO.isSafe(p) ? UIImage(contentsOfFile: folder.appendingPathComponent(p).path) : nil }
+          ensure(photo == nil ? 120 : 200)
+          let top = y
+          var tx = margin
+          if let photo {
+            let w: CGFloat = 220, h = min(180, w * photo.size.height / max(photo.size.width, 1))
+            photo.draw(in: CGRect(x: margin, y: y, width: w, height: h))
+            tx = margin + w + 16
+          }
+          var ty = top
+          ty += draw("\(i.tag)  \(i.kind.title)", tx, ty, page.width - margin - tx, attrs(13, .bold, blue)) + 4
+          if !i.location.isEmpty { ty += draw(i.location, tx, ty, page.width - margin - tx, attrs(10, .regular, grey)) + 4 }
+          for k in i.kind.fields where !i.value(k).isEmpty {
+            ty += draw("\(k): \(i.value(k))", tx, ty, page.width - margin - tx, attrs(10)) + 2
+          }
+          if i.condition != .none {
+            ty += 4
+            ty += draw("Condition: \(i.condition.title)\(i.problem.isEmpty ? "" : " — " + i.problem)", tx, ty, page.width - margin - tx, attrs(10, .semibold)) + 2
+            if !i.action.isEmpty { ty += draw("Action: \(i.action)", tx, ty, page.width - margin - tx, attrs(10)) + 2 }
+          }
+          y = max(ty, top + (photo == nil ? 0 : 184)) + 16
+        }
+
+        // levels
+        if !levels.isEmpty {
+          heading("Levels (mm, against the datum)")
+          for l in levels {
+            ensure(18)
+            _ = draw(l.datum ? "0 (datum)" : SiteLevels.format(l.millimetres), margin, y, 90, attrs(10, .bold))
+            y += draw("\(l.text) — \(l.room)", margin + 100, y, 395, attrs(10)) + 4
+          }
+        }
+
+        // condition summary
+        let rated = items.filter { $0.condition == .fair || $0.condition == .poor }
+        if !rated.isEmpty {
+          heading("Condition: items needing work")
+          for i in rated {
+            ensure(30)
+            y += draw("\(i.tag) (\(i.condition.title)): \(i.problem.isEmpty ? "see photo" : i.problem)\(i.action.isEmpty ? "" : ". Action: " + i.action)", margin, y, 515, attrs(10)) + 6
+          }
+        }
+
+        // BoQ
+        let rows = boq(site)
+        if !rows.isEmpty {
+          heading("Draft bill of quantities")
+          _ = draw("Item", margin, y, 300, attrs(9, .bold, grey)); _ = draw("Qty", margin + 310, y, 50, attrs(9, .bold, grey))
+          _ = draw("From", margin + 380, y, 135, attrs(9, .bold, grey)); y += 16
+          for r in rows {
+            ensure(18)
+            let h = draw(r.item, margin, y, 300, attrs(10))
+            _ = draw("\(r.qty) \(r.unit)", margin + 310, y, 60, attrs(10, .semibold))
+            _ = draw(r.source, margin + 380, y, 135, attrs(9, .regular, grey))
+            y += max(h, 14) + 5
+          }
+          y += 8
+          _ = draw("Quantities from the site register. Prices to be added from the supplier list at the office.", margin, y, 515, attrs(9, .regular, grey))
+        }
+      }
+      return url
+    } catch {
+      return nil
+    }
+  }
+}

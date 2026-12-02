@@ -46,9 +46,9 @@ struct HomeView: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           VStack(alignment: .leading, spacing: 14) {
-            FieldworkEyebrow(text: "A record of your spaces")
-            Text("3D Model Anything").font(.largeTitle.weight(.bold)).tracking(-1)
-            Text("Room by room. Every detail.").font(.title3).foregroundStyle(Fieldwork.secondary)
+            FieldworkEyebrow(text: "Clarity Installations")
+            Text("Clarity Site").font(.largeTitle.weight(.bold)).tracking(-1)
+            Text("Pump stations, scanned and recorded.").font(.title3).foregroundStyle(Fieldwork.secondary)
           }.padding(.top, 20).padding(.bottom, 36)
           FieldworkRule()
           if houses.isEmpty {
@@ -107,7 +107,7 @@ struct HomeView: View {
         Button {
           newName = houses.isEmpty ? "Our house" : ""
           naming = true
-        } label: { Label("New house", systemImage: "plus") }
+        } label: { Label("New site", systemImage: "plus") }
           .buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
           .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 10).background(Fieldwork.paper)
       }
@@ -125,7 +125,7 @@ struct HomeView: View {
       } message: {
         Text(error ?? "")
       }
-      .alert("New house", isPresented: $naming) {
+      .alert("New site", isPresented: $naming) {
         TextField("Name", text: $newName)
         Button("Create and scan", action: createHouse)
         Button("Cancel", role: .cancel) {}

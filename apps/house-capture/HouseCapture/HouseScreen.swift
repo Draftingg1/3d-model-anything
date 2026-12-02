@@ -41,7 +41,7 @@ struct HouseScreen: View {
     .foregroundStyle(Fieldwork.ink)
     .navigationTitle("")
     .toolbar {
-      ToolbarItem(placement: .principal) { FieldworkEyebrow(text: "3D Model Anything") }
+      ToolbarItem(placement: .principal) { FieldworkEyebrow(text: "Clarity Site") }
       ToolbarItem(placement: .topBarTrailing) {
         if let house {
           Menu {
@@ -110,6 +110,8 @@ struct HouseScreen: View {
           Text("\(house.rooms.count) room\(house.rooms.count == 1 ? "" : "s")")
             .font(.title3).foregroundStyle(Fieldwork.secondary)
         }.padding(.top, 12).padding(.bottom, 28)
+        FieldworkRule()
+        SiteHubLink(house: house)
         FieldworkRule()
         if house.rooms.isEmpty {
           VStack(alignment: .leading, spacing: 14) {

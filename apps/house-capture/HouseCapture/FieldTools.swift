@@ -18,7 +18,7 @@ import Vision
 // MARK: - Saved notes
 
 struct FieldNote: Codable, Identifiable, Equatable {
-  enum Kind: String, Codable { case voice, label, text }
+  enum Kind: String, Codable { case voice, label, text, level }
   var id: String
   var kind: Kind
   var text: String
@@ -36,6 +36,9 @@ struct FieldNote: Codable, Identifiable, Equatable {
   var width: Int?
   var height: Int?
   var createdAt: Date
+  /// level notes: millimetres above (+) or below (-) the datum; the datum note itself is 0
+  var level: Float? = nil
+  var datum: Bool? = nil
 }
 
 enum FieldNotesFile {
@@ -126,6 +129,8 @@ final class FieldTools: ObservableObject {
     var text: String
     var lines: [String] = []
     var shot: Shot?
+    var level: Float? = nil
+    var datum = false
   }
 
   @Published private(set) var notes: [FieldNote] = []
@@ -136,6 +141,8 @@ final class FieldTools: ObservableObject {
   @Published private(set) var checking = false
   @Published var gapReport: GapReport?
   @Published var message: String?
+  /// names from the site's walk-around videos (Site register), offered as quick picks
+  @Published private(set) var context: [String] = []
 
   private weak var controller: CaptureController?
   private let speech: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "en-ZA")) ?? SFSpeechRecognizer()
@@ -151,6 +158,7 @@ final class FieldTools: ObservableObject {
   init(controller: CaptureController) {
     self.controller = controller
     notes = FieldNotesFile.load(controller.bundle)
+    context = SiteIO.contextNames(controller.house.url)
   }
 
   var roomNoteCount: Int {
@@ -187,7 +195,7 @@ final class FieldTools: ObservableObject {
     pendingShot = snapshot()?.0
     Task {
       guard await Self.permissions() else {
-        show("Voice notes need the microphone and speech recognition. Allow both in Settings › 3D Model Anything.")
+        show("Voice notes need the microphone and speech recognition. Allow both in Settings › Clarity Site.")
         wantsListening = false
         return
       }
@@ -275,6 +283,24 @@ final class FieldTools: ObservableObject {
     draft = Draft(kind: .text, text: "", shot: snapshot()?.0)
   }
 
+  // MARK: levels
+
+  /// first tap in a session sets the datum (0) where the crosshair points; later taps give the
+  /// height above or below it (ARKit's world Y is vertical)
+  func markLevel() {
+    guard draft == nil, !listening else { return }
+    guard let shot = snapshot()?.0, let p = shot.position else {
+      show("Aim the crosshair at a surface the LiDAR can see, then tap Level.")
+      return
+    }
+    if let d = notes.last(where: { $0.datum == true }), let dp = d.position, dp.count == 3 {
+      let mm = (p.y - dp[1]) * 1000
+      draft = Draft(kind: .level, text: "Level \(SiteLevels.format(mm)) mm: ", shot: shot, level: mm, datum: false)
+    } else {
+      draft = Draft(kind: .level, text: "Datum 0: floor", shot: shot, level: 0, datum: true)
+    }
+  }
+
   // MARK: label reader
 
   func readLabel() {
@@ -335,7 +361,8 @@ final class FieldTools: ObservableObject {
       position: d.shot?.position.map { [$0.x, $0.y, $0.z] },
       camera: Self.flatten(d.shot?.camera ?? matrix_identity_float4x4),
       intrinsics: d.shot.map { Self.flatten($0.intrinsics) },
-      photo: photoPath, width: d.shot?.width, height: d.shot?.height, createdAt: Date())
+      photo: photoPath, width: d.shot?.width, height: d.shot?.height, createdAt: Date(),
+      level: d.level, datum: d.datum ? true : nil)
     notes.append(note)
     persist()
     draft = nil
@@ -575,6 +602,7 @@ struct FieldToolsOverlay: View {
             micButton
             roundButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Read label", tint: .blue) { tools.readLabel() }
               .disabled(tools.reading)
+            roundButton("ruler", label: "Level", tint: .teal) { tools.markLevel() }
             roundButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Missed spots", tint: .orange) { tools.checkGaps() }
               .disabled(tools.checking)
             roundButton("square.and.pencil", label: "Type note", tint: .gray) { tools.typeNote() }
@@ -614,7 +642,7 @@ struct FieldToolsOverlay: View {
     }
     .animation(.easeInOut(duration: 0.2), value: tools.listening)
     .sheet(item: $tools.draft) { draft in
-      NoteDraftSheet(draft: draft, onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
+      NoteDraftSheet(draft: draft, context: tools.context, onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
         .presentationDetents([.medium, .large])
     }
     .sheet(item: $tools.gapReport) { report in
@@ -679,6 +707,7 @@ struct FieldToolsOverlay: View {
 
 private struct NoteDraftSheet: View {
   let draft: FieldTools.Draft
+  let context: [String]
   let onSave: (String) -> Void
   let onCancel: () -> Void
   @State private var text = ""
@@ -696,7 +725,19 @@ private struct NoteDraftSheet: View {
               .frame(maxWidth: .infinity)
           }
         }
-        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : "Note") {
+        if !context.isEmpty && draft.kind != .label {
+          Section("From the walk-around video") {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack {
+                ForEach(context, id: \.self) { name in
+                  Button(name) { text = text.hasPrefix(name) ? text : name + ": " + text }
+                    .buttonStyle(.bordered).font(.footnote)
+                }
+              }
+            }
+          }
+        }
+        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : "Note")) {
           TextEditor(text: $text)
             .frame(minHeight: 110)
             .font(.body.monospaced())
@@ -711,7 +752,7 @@ private struct NoteDraftSheet: View {
         }
         .font(.footnote)
       }
-      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : "Note"))
+      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : "Note")))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
@@ -782,8 +823,8 @@ private struct NotesListSheet: View {
         }
         ForEach(Array(mine.reversed())) { note in
           VStack(alignment: .leading, spacing: 4) {
-            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : "Typed"),
-                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : "square.and.pencil"))
+            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : (note.kind == .level ? "Level" : "Typed")),
+                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : "square.and.pencil")))
               .font(.caption.weight(.bold)).foregroundStyle(.secondary)
             Text(note.text).font(.body)
             if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(.orange) }
