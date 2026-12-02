@@ -180,6 +180,7 @@ struct ScanBundle {
       try copy(frame.confidence)
       if let rgb = frame.rgb { try copy(rgb) }
     }
+    try exportNotes(room: index, to: output)
     try output.savePhotos(selectedPhotos)
     try encoder.encode(selectedDepth).write(to: output.file("depth/frames.json"))
     room.name = name
