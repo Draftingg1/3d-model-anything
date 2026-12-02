@@ -1,0 +1,37 @@
+# Codemagic build for House Capture: makes an unsigned .ipa
+# to install on an iPhone from Windows with Sideloadly.
+workflows:
+  ios-unsigned-ipa:
+    name: iPhone app (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Show Xcode version
+        script: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate Xcode project
+        script: |
+          cd apps/house-capture
+          xcodegen generate
+      - name: Build (Release, no signing)
+        script: |
+          cd apps/house-capture
+          xcodebuild -project HouseCapture.xcodeproj -scheme HouseCapture \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package IPA
+        script: |
+          cd apps/house-capture
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/*.app Payload/
+          zip -qry HouseCapture.ipa Payload
+          ls -lh HouseCapture.ipa
+    artifacts:
+      - apps/house-capture/HouseCapture.ipa
