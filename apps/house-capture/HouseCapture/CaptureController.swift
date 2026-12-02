@@ -101,6 +101,12 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   /// on-site coaching for sharper scans: "Slow down" when the camera motion would blur photos,
   /// "Move closer" when the LiDAR surface at the crosshair is far (its detail drops quickly past ~2.5 m)
   @Published private(set) var coaching: String?
+  /// on-phone 1.2 cm depth fusion (DepthFusion): shown live instead of ARKit's coarse mesh
+  let fusion = DepthFusion()
+  @Published var fineMesh = true { didSet { scanView.fineMesh = fineMesh } }
+  @Published private(set) var fusionTriangles = 0
+  @Published private(set) var fusionFull = false
+  private var fusionFrameCounter = 0
   private var blurHistory: [Float] = []
   private var lastCoachAt: TimeInterval = 0
   @Published private(set) var meshReady = false
@@ -235,6 +241,12 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     phase = plan.worldMap == nil ? .betweenRooms : .relocalizing
     super.init()
     roomName = "" // asked for before each room
+    fusion.onChunk = { [weak self] key, geometry in self?.scanView.setFusionChunk(key, geometry) }
+    fusion.onStats = { [weak self] _, triangles, full in
+      guard let self else { return }
+      self.fusionTriangles = triangles
+      if full != self.fusionFull { self.fusionFull = full; if full { self.lastWarning = "Fine mesh memory is full for this room: it keeps what it has. Finish the room and start the next one." } }
+    }
     engine.onStats = { [weak self] stats in
       guard let self else { return }
       if stats.percent >= self.lastProgressPercent + 2 {
@@ -693,6 +705,10 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     hint = .none
     coaching = nil
     blurHistory = []
+    fusion.reset()
+    scanView.clearFusion()
+    fusionTriangles = 0
+    fusionFull = false
     engine.setRoom(nil)
     scanView.showRoom(nil)
     phase = .scanning
@@ -833,6 +849,15 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       record.mesh = MeshRecord(file: meshFile, anchors: 0, vertices: r.vertices, faces: r.faces)
       record.coverage = r.covered
     }
+    // the phone's own 1.2 cm fused mesh, next to ARKit's
+    let fusedFile = "mesh/room-\(index)-fused.ply"
+    let fused = await withCheckedContinuation { c in fusion.exportPLY(to: bundle.file(fusedFile)) { c.resume(returning: $0) } }
+    if case .success(let r) = fused, r.faces > 0 {
+      record.fusedMesh = MeshRecord(file: fusedFile, anchors: 0, vertices: r.vertices, faces: r.faces)
+      diagnostics.log("fused mesh: \(r.vertices) v \(r.faces) f from \(fusion.frames) depth frames", since: startedAt)
+    } else if case .failure(let e) = fused {
+      diagnostics.log("fused mesh export failed: \(e.localizedDescription)", since: startedAt)
+    }
     record.photoCoverage = record.photographedPercent
     record.detailSeconds = roomStartedAt.map { Date().timeIntervalSince($0) }
     record.detailPhotos = roomPhotoCount
@@ -874,6 +899,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     if !last.file.isEmpty { capturedRooms.removeLast() }
     bundle.deleteRoom(index: last.index)
     try? FileManager.default.removeItem(at: bundle.file("mesh/room-\(last.index).ply"))
+    try? FileManager.default.removeItem(at: bundle.file("mesh/room-\(last.index)-fused.ply"))
     for photo in photos where photo.room == last.index {
       try? FileManager.default.removeItem(at: bundle.file(photo.file))
     }
@@ -1349,6 +1375,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     guard !paused, captureReady else { return }
     let budget = captureBudget
     depthRecorder.consider(frame, room: roomIndex, camera: cameraControl.state(for: frame), interval: budget.depthInterval)
+    fusionFrameCounter &+= 1
+    if fusionFrameCounter % 2 == 0 { fusion.integrate(frame) }
     if frame.timestamp - lastEvaluate > budget.evaluationInterval {
       lastEvaluate = frame.timestamp
       engine.evaluate(view: Self.enginePhoto(frame: frame, sharpness: 1, depth: nil, room: roomIndex))

@@ -120,8 +120,10 @@ struct PreviewSource {
 
   private static func roomEntry(_ s: PreviewSession, index: Int, name: String) -> PreviewRoom {
     let usdz = s.folder.appendingPathComponent("rooms/room-\(index).usdz")
+    let fused = s.folder.appendingPathComponent("mesh/room-\(index)-fused.ply")
+    let fusedOK = (try? FileManager.default.attributesOfItem(atPath: fused.path)[.size] as? Int).map { $0 > 1000 } ?? false
     return PreviewRoom(session: s.index, index: index, name: name,
-                       mesh: s.folder.appendingPathComponent("mesh/room-\(index).ply"),
+                       mesh: fusedOK ? fused : s.folder.appendingPathComponent("mesh/room-\(index).ply"),
                        usdz: FileManager.default.fileExists(atPath: usdz.path) ? usdz : nil)
   }
 

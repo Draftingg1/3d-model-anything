@@ -827,6 +827,7 @@ struct FieldToolsOverlay: View {
                 toolButton("arrow.left.and.right", label: "Tape", on: pointMode.armed == .tape) { tools.armTape() }
                 toolButton("level", label: "Slope") { tools.showingSlope = true }
                 toolButton("rectangle.dashed", label: "Opening", on: pointMode.armed == .opening) { tools.armOpening() }
+                toolButton("cube.transparent", label: controller.fineMesh ? "Fine on" : "Fine off", on: controller.fineMesh) { controller.fineMesh.toggle() }
                 toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
                   .disabled(tools.checking)
                 toolButton("square.and.pencil", label: "Note") { tools.typeNote() }

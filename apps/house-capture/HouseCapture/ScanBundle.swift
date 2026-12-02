@@ -391,6 +391,8 @@ struct RoomRecord: Codable, Identifiable {
   var objects: Int
   /// detail pass results
   var mesh: MeshRecord?
+  /// house-capture/6: the phone's own 1.2 cm TSDF fusion of the depth frames ("mesh/room-N-fused.ply")
+  var fusedMesh: MeshRecord?
   /// fraction of the in-room mesh area that's well photographed
   var coverage: Float?
   /// Photo detail on observed mesh. Older exports used a mixed heuristic here;
