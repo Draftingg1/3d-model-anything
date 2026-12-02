@@ -18,7 +18,7 @@ import Vision
 // MARK: - Saved notes
 
 struct FieldNote: Codable, Identifiable, Equatable {
-  enum Kind: String, Codable { case voice, label, text, level }
+  enum Kind: String, Codable { case voice, label, text, level, tape, slope }
   var id: String
   var kind: Kind
   var text: String
@@ -39,6 +39,12 @@ struct FieldNote: Codable, Identifiable, Equatable {
   /// level notes: millimetres above (+) or below (-) the datum; the datum note itself is 0
   var level: Float? = nil
   var datum: Bool? = nil
+  /// tape notes: second point (world metres), straight distance and height difference B - A (mm)
+  var tapeTo: [Float]? = nil
+  var distance: Float? = nil
+  var rise: Float? = nil
+  /// slope notes: angle in degrees from level (+ = rising towards the top of the phone)
+  var slope: Float? = nil
 }
 
 enum FieldNotesFile {
@@ -131,6 +137,10 @@ final class FieldTools: ObservableObject {
     var shot: Shot?
     var level: Float? = nil
     var datum = false
+    var tapeTo: SIMD3<Float>? = nil
+    var distance: Float? = nil
+    var rise: Float? = nil
+    var slope: Float? = nil
   }
 
   @Published private(set) var notes: [FieldNote] = []
@@ -143,6 +153,12 @@ final class FieldTools: ObservableObject {
   @Published var message: String?
   /// names from the site's walk-around videos (Site register), offered as quick picks
   @Published private(set) var context: [String] = []
+  /// tape: point A while waiting for point B, and the live distance to the crosshair
+  @Published private(set) var tapeStart: SIMD3<Float>?
+  @Published private(set) var liveTape: String?
+  @Published var showingSlope = false
+  private var tapeShot: Shot?
+  private var tapeTask: Task<Void, Never>?
 
   private weak var controller: CaptureController?
   private let speech: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "en-ZA")) ?? SFSpeechRecognizer()
@@ -301,6 +317,68 @@ final class FieldTools: ObservableObject {
     }
   }
 
+  // MARK: tape (point to point, like the Measure app)
+
+  /// where the crosshair hits a surface right now (no photo)
+  private func crosshairHit() -> SIMD3<Float>? {
+    guard let c = controller, let frame = c.arSession.currentFrame else { return nil }
+    let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
+    guard let hit = c.arSession.raycast(query).first else { return nil }
+    let t = hit.worldTransform.columns.3
+    return SIMD3(t.x, t.y, t.z)
+  }
+
+  func tapeTap() {
+    guard draft == nil, !listening else { return }
+    guard let snap = snapshot()?.0, let p = snap.position else {
+      show("Aim the crosshair at a surface the LiDAR can see, then tap Tape.")
+      return
+    }
+    guard let a = tapeStart else {
+      tapeStart = p
+      tapeShot = snap
+      liveTape = "Point A set. Aim at point B and tap Tape."
+      tapeTask?.cancel()
+      tapeTask = Task { [weak self] in
+        while !Task.isCancelled {
+          try? await Task.sleep(nanoseconds: 200_000_000)
+          guard let self, let a = self.tapeStart else { return }
+          if let b = self.crosshairHit() {
+            let d = simd_distance(a, b) * 1000, r = (b.y - a.y) * 1000
+            self.liveTape = String(format: "%.0f mm  (height %@%.0f)", d, r >= 0 ? "+" : "\u{2212}", abs(r))
+          }
+        }
+      }
+      return
+    }
+    let d = simd_distance(a, p) * 1000
+    let rise = (p.y - a.y) * 1000
+    let flat = simd_length(SIMD2(p.x - a.x, p.z - a.z)) * 1000
+    var text = String(format: "Tape %.0f mm (flat %.0f, height %@%.0f)", d, flat, rise >= 0 ? "+" : "\u{2212}", abs(rise))
+    if let datum = notes.last(where: { $0.datum == true }), let dp = datum.position, dp.count == 3 {
+      text += ", levels A \(SiteLevels.format((a.y - dp[1]) * 1000)) / B \(SiteLevels.format((p.y - dp[1]) * 1000))"
+    }
+    var shot = tapeShot ?? snap
+    shot.position = a
+    draft = Draft(kind: .tape, text: text + ": ", shot: shot, tapeTo: p, distance: d, rise: rise)
+    cancelTape()
+  }
+
+  func cancelTape() {
+    tapeTask?.cancel()
+    tapeTask = nil
+    tapeStart = nil
+    tapeShot = nil
+    liveTape = nil
+  }
+
+  // MARK: spirit level
+
+  func saveSlope(degrees: Float, text: String) {
+    guard draft == nil else { return }
+    draft = Draft(kind: .slope, text: text + ": ", shot: snapshot()?.0, slope: degrees)
+  }
+
   // MARK: label reader
 
   func readLabel() {
@@ -362,7 +440,8 @@ final class FieldTools: ObservableObject {
       camera: Self.flatten(d.shot?.camera ?? matrix_identity_float4x4),
       intrinsics: d.shot.map { Self.flatten($0.intrinsics) },
       photo: photoPath, width: d.shot?.width, height: d.shot?.height, createdAt: Date(),
-      level: d.level, datum: d.datum ? true : nil)
+      level: d.level, datum: d.datum ? true : nil,
+      tapeTo: d.tapeTo.map { [$0.x, $0.y, $0.z] }, distance: d.distance, rise: d.rise, slope: d.slope)
     notes.append(note)
     persist()
     draft = nil
@@ -603,6 +682,8 @@ struct FieldToolsOverlay: View {
             roundButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Read label", tint: .blue) { tools.readLabel() }
               .disabled(tools.reading)
             roundButton("ruler", label: "Level", tint: .teal) { tools.markLevel() }
+            roundButton(tools.tapeStart == nil ? "point.topleft.down.to.point.bottomright.curvepath" : "smallcircle.filled.circle", label: tools.tapeStart == nil ? "Tape" : "Point B", tint: .indigo) { tools.tapeTap() }
+            roundButton("level", label: "Slope", tint: .brown) { tools.showingSlope = true }
             roundButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Missed spots", tint: .orange) { tools.checkGaps() }
               .disabled(tools.checking)
             roundButton("square.and.pencil", label: "Type note", tint: .gray) { tools.typeNote() }
@@ -627,6 +708,18 @@ struct FieldToolsOverlay: View {
               .padding(.top, 70)
               .padding(.horizontal, 70)
           }
+          if let live = tools.liveTape {
+            HStack(spacing: 10) {
+              Image(systemName: "ruler").foregroundStyle(.white)
+              Text(live).font(.headline.monospacedDigit()).foregroundStyle(.white)
+              Button { tools.cancelTape() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8)) }
+                .accessibilityLabel("Cancel tape")
+            }
+            .padding(12)
+            .background(Color.indigo.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 70)
+            .padding(.horizontal, 70)
+          }
           if let m = tools.message {
             Text(m)
               .font(.footnote.weight(.semibold))
@@ -648,6 +741,13 @@ struct FieldToolsOverlay: View {
     .sheet(item: $tools.gapReport) { report in
       GapReportSheet(report: report) { tools.gapReport = nil }
         .presentationDetents([.medium, .large])
+    }
+    .sheet(isPresented: $tools.showingSlope) {
+      SlopeMeterSheet(onSave: { deg, text in
+        tools.showingSlope = false
+        tools.saveSlope(degrees: deg, text: text)
+      }, onClose: { tools.showingSlope = false })
+      .presentationDetents([.large])
     }
     .sheet(isPresented: $showingNotes) {
       NotesListSheet(tools: tools, room: controller.rooms.count) { showingNotes = false }
@@ -737,7 +837,7 @@ private struct NoteDraftSheet: View {
             }
           }
         }
-        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : "Note")) {
+        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : (draft.kind == .tape ? "Tape (add what you measured: flange to flange…)" : (draft.kind == .slope ? "Slope (add what it is: delivery pipe, pump base…)" : "Note")))) {
           TextEditor(text: $text)
             .frame(minHeight: 110)
             .font(.body.monospaced())
@@ -752,7 +852,7 @@ private struct NoteDraftSheet: View {
         }
         .font(.footnote)
       }
-      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : "Note")))
+      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : (draft.kind == .tape ? "Tape" : (draft.kind == .slope ? "Slope" : "Note")))))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
@@ -823,8 +923,8 @@ private struct NotesListSheet: View {
         }
         ForEach(Array(mine.reversed())) { note in
           VStack(alignment: .leading, spacing: 4) {
-            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : (note.kind == .level ? "Level" : "Typed")),
-                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : "square.and.pencil")))
+            Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : (note.kind == .level ? "Level" : (note.kind == .tape ? "Tape" : (note.kind == .slope ? "Slope" : "Typed")))),
+                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : (note.kind == .tape ? "point.topleft.down.to.point.bottomright.curvepath" : (note.kind == .slope ? "level" : "square.and.pencil")))))
               .font(.caption.weight(.bold)).foregroundStyle(.secondary)
             Text(note.text).font(.body)
             if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(.orange) }

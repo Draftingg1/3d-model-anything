@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMotion
 import ImageIO
 import Speech
 import SwiftUI
@@ -73,7 +74,7 @@ enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
     case .flowMeter: return ["Make", "Model", "DN", "Range"]
     case .panel: return ["Name", "Starters", "Meters", "Supply"]
     case .gauge: return ["Range", "Connection", "Location"]
-    case .pipe: return ["DN", "Material", "Length (m)", "From", "To"]
+    case .pipe: return ["DN", "Material", "Length (m)", "Fall", "From", "To"]
     }
   }
 }
@@ -294,15 +295,23 @@ struct SiteLevel: Identifiable {
   var datum: Bool
   var room: String
   var session: String
+  /// what the list shows on the right: "+1300 mm", "Datum 0", "620 mm", "1.2°"
+  var display: String
 }
 
 enum SiteLevels {
   static func all(_ house: HouseProject) -> [SiteLevel] {
     var out: [SiteLevel] = []
     for s in house.sessions.sorted(by: { $0.startedAt < $1.startedAt }) {
-      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level {
+      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level || n.kind == .tape || n.kind == .slope {
+        let display: String
+        switch n.kind {
+        case .tape: display = String(format: "%.0f mm", n.distance ?? 0)
+        case .slope: display = String(format: "%.1f\u{00B0}", n.slope ?? 0)
+        default: display = (n.datum ?? false) ? "Datum 0" : format(n.level ?? 0) + " mm"
+        }
         out.append(SiteLevel(id: s.id + n.id, text: n.text, millimetres: n.level ?? 0, datum: n.datum ?? false,
-                             room: n.roomName, session: s.startedAt.formatted(date: .abbreviated, time: .shortened)))
+                             room: n.roomName, session: s.startedAt.formatted(date: .abbreviated, time: .shortened), display: display))
       }
     }
     return out
@@ -623,9 +632,9 @@ struct SiteHubScreen: View {
         }
       }
 
-      Section("Levels from the scans") {
+      Section("Levels, tapes and slopes from the scans") {
         if levels.isEmpty {
-          Text("In the scan, aim the crosshair at the floor and tap Level to set the datum, then tap Level on pipe bottoms, the wet well floor or the water.")
+          Text("In the scan: tap Level on the floor to set the datum, then on pipe bottoms or the wet well floor. Tape measures point to point. Slope reads a pipe's fall with the phone laid on it.")
             .font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(levels) { l in
@@ -635,7 +644,7 @@ struct SiteHubScreen: View {
               Text("\(l.room) · \(l.session)").font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(l.datum ? "Datum 0" : SiteLevels.format(l.millimetres) + " mm").font(.subheadline.monospacedDigit().weight(.semibold))
+            Text(l.display).font(.subheadline.monospacedDigit().weight(.semibold))
           }
         }
       }
@@ -713,6 +722,7 @@ struct ItemEditor: View {
   @State private var readingPlate = false
   @State private var plateLines: [String] = []
   @State private var plateMode = false
+  @State private var measuringFall = false
 
   init(store: SiteStore, item: EquipmentItem) {
     self.store = store
@@ -764,6 +774,9 @@ struct ItemEditor: View {
               Text("No standard size within 6 % of \(Int(od)) mm. Check the measurement.").font(.footnote).foregroundStyle(.orange)
             }
           }
+          if item.kind == .pipe {
+            Button { measuringFall = true } label: { Label("Measure the fall with the phone", systemImage: "level") }
+          }
           if item.kind == .valve {
             Text("Order name: \(valveName)").font(.footnote.monospaced()).foregroundStyle(.secondary)
           }
@@ -806,6 +819,12 @@ struct ItemEditor: View {
             dismiss()
           }
         }
+      }
+      .sheet(isPresented: $measuringFall) {
+        SlopeMeterSheet(onSave: { _, text in
+          item.values["Fall"] = text
+          measuringFall = false
+        }, onClose: { measuringFall = false })
       }
       .fullScreenCover(item: Binding(get: { camera.map { CameraBox(mode: $0) } }, set: { camera = $0?.mode })) { box in
         CameraPicker(mode: box.mode, onPhoto: { image in gotPhoto(image) }, onVideo: { _ in }, onDone: { camera = nil }).ignoresSafeArea()
@@ -1061,10 +1080,10 @@ enum SiteReport {
 
         // levels
         if !levels.isEmpty {
-          heading("Levels (mm, against the datum)")
+          heading("Levels, tapes and slopes")
           for l in levels {
             ensure(18)
-            _ = draw(l.datum ? "0 (datum)" : SiteLevels.format(l.millimetres), margin, y, 90, attrs(10, .bold))
+            _ = draw(l.display, margin, y, 90, attrs(10, .bold))
             y += draw("\(l.text) — \(l.room)", margin + 100, y, 395, attrs(10)) + 4
           }
         }
@@ -1099,6 +1118,89 @@ enum SiteReport {
       return url
     } catch {
       return nil
+    }
+  }
+}
+
+// MARK: - Spirit level / slope (phone's motion sensor, like the Measure app's level)
+
+@MainActor
+final class SlopeMeter: ObservableObject {
+  /// degrees the phone's long edge rises towards its top; cross is the tilt across the phone
+  @Published var along: Double = 0
+  @Published var across: Double = 0
+  @Published var available = true
+  private let motion = CMMotionManager()
+  private var offset = (0.0, 0.0)
+
+  func start() {
+    guard motion.isDeviceMotionAvailable else { available = false; return }
+    motion.deviceMotionUpdateInterval = 1.0 / 30
+    motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
+      guard let self, let g = m?.gravity else { return }
+      let a = asin(max(-1, min(1, -g.y))) * 180 / .pi
+      let c = asin(max(-1, min(1, -g.x))) * 180 / .pi
+      // smooth the reading so it settles like a bubble
+      self.along += (a - self.offset.0 - self.along) * 0.15
+      self.across += (c - self.offset.1 - self.across) * 0.15
+    }
+  }
+
+  func stop() { motion.stopDeviceMotionUpdates() }
+
+  /// zero on a surface you know is level (or flip the phone end for end and average)
+  func zero() { offset = (offset.0 + along, offset.1 + across); along = 0; across = 0 }
+
+  static func describe(_ deg: Double) -> String {
+    if abs(deg) < 0.05 { return "Level (0.0\u{00B0})" }
+    let t = tan(abs(deg) * .pi / 180)
+    return String(format: "%@ %.1f\u{00B0} (%.0f mm per m, 1 in %.0f)", deg > 0 ? "Rising" : "Falling", abs(deg), t * 1000, 1 / t)
+  }
+}
+
+struct SlopeMeterSheet: View {
+  let onSave: (Float, String) -> Void
+  let onClose: () -> Void
+  @StateObject private var meter = SlopeMeter()
+  @State private var held: Double?
+
+  var body: some View {
+    NavigationStack {
+      VStack(spacing: 22) {
+        Text("Lay the phone on the pipe (or stand it on its edge against it) with the top of the phone pointing along the pipe.")
+          .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
+        let deg = held ?? meter.along
+        ZStack {
+          Capsule().fill(Color.secondary.opacity(0.15)).frame(height: 56)
+          Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 2, height: 56)
+          Circle().fill(abs(deg) < 0.1 ? Color.green : Color.orange).frame(width: 44, height: 44)
+            .offset(x: CGFloat(max(-140, min(140, -deg * 40))))
+        }.padding(.horizontal, 24)
+        Text(String(format: "%.1f\u{00B0}", deg)).font(.system(size: 64, weight: .bold, design: .rounded).monospacedDigit())
+        Text(SlopeMeter.describe(deg)).font(.headline)
+        if held == nil {
+          Text(String(format: "Across the phone: %.1f\u{00B0}", meter.across)).font(.caption).foregroundStyle(.secondary)
+        }
+        if !meter.available { Text("Motion sensor not available.").foregroundStyle(.red) }
+        HStack(spacing: 14) {
+          Button(held == nil ? "Hold" : "Release") { held = held == nil ? meter.along : nil }.buttonStyle(.bordered)
+          Button("Zero here") { meter.zero() }.buttonStyle(.bordered)
+        }
+        Button {
+          let d = held ?? meter.along
+          onSave(Float(d), "Slope " + SlopeMeter.describe(d))
+        } label: { Label("Save reading", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity) }
+          .buttonStyle(.borderedProminent).padding(.horizontal, 24)
+        Text("Rising or falling is towards the top of the phone. For best accuracy, zero it once on a known level surface.")
+          .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
+        Spacer()
+      }
+      .padding(.top, 16)
+      .navigationTitle("Slope")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", action: onClose) } }
+      .onAppear { meter.start() }
+      .onDisappear { meter.stop() }
     }
   }
 }
