@@ -226,7 +226,7 @@ final class FieldTools: ObservableObject {
     cancelOpening(); cancelPipe()
     PointMode.shared.armed = .tape
     PointMode.shared.shutterLabel = "Point A"
-    liveTape = "Tape: aim at point A and press the camera button."
+    liveTape = "Tape · aim at point A, press the button"
   }
 
   func armOpening() {
@@ -235,7 +235,7 @@ final class FieldTools: ObservableObject {
     cancelTape(); cancelPipe()
     PointMode.shared.armed = .opening
     PointMode.shared.shutterLabel = "Corner 1"
-    liveOpen = "Opening: aim at one corner and press the camera button."
+    liveOpen = "Opening · aim at a corner, press the button"
   }
 
   func armPipe() {
@@ -244,7 +244,7 @@ final class FieldTools: ObservableObject {
     cancelTape(); cancelOpening()
     PointMode.shared.armed = .pipe
     PointMode.shared.shutterLabel = "Pipe"
-    livePipe = "Pipe: aim at the middle of the pipe, 0.4–1.2 m away, with both sides on screen. Press the camera button."
+    livePipe = "Pipe 1/3 · aim at the middle, press the button"
   }
 
   func cancelPipe() {
@@ -263,7 +263,7 @@ final class FieldTools: ObservableObject {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       let ods = pipeReadings.map(\.od).sorted()
       if pipeReadings.count < 3 {
-        livePipe = String(format: "Reading %ld: %.0f mm. Move a little along or around the pipe and press again (%ld more).", pipeReadings.count, r.od, 3 - pipeReadings.count)
+        livePipe = String(format: "Pipe %ld/3 · %.0f mm · move a little, press again", pipeReadings.count + 1, r.od)
         if pipeReadings.count == 1 { pipeShot = snapshot()?.0 }
         return
       }
@@ -459,7 +459,7 @@ final class FieldTools: ObservableObject {
     guard let a = tapeStart else {
       tapeStart = p
       tapeShot = snap
-      liveTape = "Point A set. Aim at point B and press the camera button."
+      liveTape = "Tape · A set · aim at point B, press the button"
       PointMode.shared.shutterLabel = "Point B"
       tapeTask?.cancel()
       tapeTask = Task { [weak self] in
@@ -499,7 +499,7 @@ final class FieldTools: ObservableObject {
     guard let a = openStart else {
       openStart = p
       openShot = snap
-      liveOpen = "Corner 1 set. Aim at the opposite corner and press the camera button."
+      liveOpen = "Opening · aim at the opposite corner, press the button"
       PointMode.shared.shutterLabel = "Corner 2"
       openTask?.cancel()
       openTask = Task { [weak self] in
@@ -856,7 +856,8 @@ struct FieldToolsOverlay: View {
   @StateObject private var tools: FieldTools
   @State private var pressing = false
   @State private var showingNotes = false
-  @State private var toolsOpen = true
+  @State private var toolsOpen = false
+  @State private var showMore = false
   @ObservedObject private var pointMode = PointMode.shared
 
   init(controller: CaptureController) {
@@ -870,45 +871,52 @@ struct FieldToolsOverlay: View {
     ZStack {
       if active {
         crosshair
-        HStack(alignment: .top) {
-          VStack(spacing: 10) {
-            micButton
-            if toolsOpen {
-              VStack(spacing: 2) {
-                toolButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Label") { tools.readLabel() }
-                  .disabled(tools.reading)
-                toolButton("ruler", label: "Level") { tools.markLevel() }
-                toolButton("arrow.left.and.right", label: "Tape", on: pointMode.armed == .tape) { tools.armTape() }
-                toolButton("level", label: "Slope") { tools.showingSlope = true }
-                toolButton("rectangle.dashed", label: "Opening", on: pointMode.armed == .opening) { tools.armOpening() }
-                toolButton("circle.circle", label: "Pipe", on: pointMode.armed == .pipe) { tools.armPipe() }
+        // tool drawer: a tab on the left edge slides it out; less-used tools sit under More
+        HStack(spacing: 0) {
+          if toolsOpen {
+            VStack(spacing: 2) {
+              toolButton("arrow.left.and.right", label: "Tape", on: pointMode.armed == .tape) { tools.armTape() }
+              toolButton("circle.circle", label: "Pipe", on: pointMode.armed == .pipe) { tools.armPipe() }
+              toolButton("ruler", label: "Level") { tools.markLevel() }
+              toolButton("level", label: "Slope") { tools.showingSlope = true }
+              toolButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Label") { tools.readLabel() }
+                .disabled(tools.reading)
+              toolButton("rectangle.dashed", label: "Opening", on: pointMode.armed == .opening) { tools.armOpening() }
+              toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
+                .disabled(tools.checking)
+              if !tools.toMeasure.isEmpty {
+                toolButton("checklist", label: "\(tools.toMeasure.count) to do", on: true) { tools.showingToMeasure = true }
+              }
+              toolButton(showMore ? "chevron.up" : "ellipsis", label: showMore ? "Less" : "More") { showMore.toggle() }
+              if showMore {
                 toolButton("cube.transparent", label: controller.fineMesh ? "Fine on" : "Fine off", on: controller.fineMesh) { controller.fineMesh.toggle() }
-                toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
-                  .disabled(tools.checking)
                 toolButton("square.and.pencil", label: "Note") { tools.typeNote() }
                 toolButton("list.bullet", label: "\(tools.roomNoteCount) saved") { showingNotes = true }
-                if !tools.toMeasure.isEmpty {
-                  toolButton("checklist", label: "\(tools.toMeasure.count) to do", on: true) { tools.showingToMeasure = true }
-                }
               }
-              .padding(.vertical, 6)
-              .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
-              .transition(.opacity.combined(with: .move(edge: .leading)))
             }
-            Button { toolsOpen.toggle() } label: {
-              Image(systemName: toolsOpen ? "chevron.up" : "wrench.and.screwdriver")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 30)
-                .background(.black.opacity(0.45), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(toolsOpen ? "Hide tools" : "Show tools")
-            Spacer(minLength: 0)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.55), in: UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 16, topTrailingRadius: 16))
+            .transition(.move(edge: .leading))
           }
-          .padding(.leading, 12)
-          .padding(.top, 70)
+          Button { toolsOpen.toggle(); if !toolsOpen { showMore = false } } label: {
+            Image(systemName: toolsOpen ? "chevron.left" : "wrench.and.screwdriver")
+              .font(.subheadline.weight(.bold))
+              .foregroundStyle(.white)
+              .frame(width: 34, height: 48)
+              .background(.black.opacity(0.55), in: UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 12, topTrailingRadius: 12))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(toolsOpen ? "Hide tools" : "Show tools")
           Spacer()
+        }
+        .frame(maxHeight: .infinity, alignment: .center)
+        .ignoresSafeArea(edges: .leading)
+        // hold-to-talk, bottom left beside the pause button
+        VStack {
+          Spacer()
+          HStack { micButton; Spacer() }
+            .padding(.leading, 16)
+            .padding(.bottom, 14)
         }
         VStack {
           if tools.listening || !tools.transcript.isEmpty && pressing {
@@ -917,44 +925,50 @@ struct FieldToolsOverlay: View {
               .padding(12)
               .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
               .foregroundStyle(.white)
-              .padding(.top, 70)
-              .padding(.horizontal, 70)
+              .padding(.top, 56)
+              .padding(.horizontal, 12)
           }
           if let live = tools.livePipe {
             HStack(spacing: 10) {
               Image(systemName: "circle.circle").foregroundStyle(.white)
-              Text(live).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+              Text(live).font(.footnote.weight(.semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
               Button { tools.cancelPipe() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8)) }
                 .accessibilityLabel("Cancel pipe")
             }
             .padding(12)
-            .background(Color.teal.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.top, 70)
-            .padding(.horizontal, 70)
+            .padding(.vertical, -2)
+            .background(Color(red: 0.06, green: 0.43, blue: 0.34).opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 56)
+            .padding(.horizontal, 12)
           }
           if let live = tools.liveTape {
             HStack(spacing: 10) {
               Image(systemName: "ruler").foregroundStyle(.white)
-              Text(live).font(.headline.monospacedDigit()).foregroundStyle(.white)
+              Text(live).font(.footnote.weight(.semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
               Button { tools.cancelTape() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8)) }
                 .accessibilityLabel("Cancel tape")
             }
             .padding(12)
-            .background(Color.indigo.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.top, 70)
-            .padding(.horizontal, 70)
+            .padding(.vertical, -2)
+            .background(Color.indigo.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 56)
+            .padding(.horizontal, 12)
           }
           if let live = tools.liveOpen {
             HStack(spacing: 10) {
               Image(systemName: "rectangle.dashed").foregroundStyle(.white)
-              Text(live).font(.headline.monospacedDigit()).foregroundStyle(.white)
+              Text(live).font(.footnote.weight(.semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
               Button { tools.cancelOpening() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8)) }
                 .accessibilityLabel("Cancel opening")
             }
             .padding(12)
-            .background(Color(red: 0.196, green: 0.341, blue: 0.549).opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.top, 70)
-            .padding(.horizontal, 70)
+            .padding(.vertical, -2)
+            .background(Color(red: 0.196, green: 0.341, blue: 0.549).opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 56)
+            .padding(.horizontal, 12)
           }
           if let m = tools.message {
             Text(m)
@@ -962,8 +976,9 @@ struct FieldToolsOverlay: View {
               .padding(10)
               .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
               .foregroundStyle(.white)
+              .lineLimit(3)
               .padding(.top, 8)
-              .padding(.horizontal, 70)
+              .padding(.horizontal, 12)
           }
           Spacer()
         }
@@ -1025,7 +1040,6 @@ struct FieldToolsOverlay: View {
               tools.stopListening()
             }
         )
-      Text("Hold to talk").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 2)
     }
     .accessibilityLabel("Voice note: hold and say the measurement")
   }

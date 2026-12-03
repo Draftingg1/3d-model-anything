@@ -27,10 +27,10 @@ enum PipeGauge {
     case noDepth, noSurface, notRound, noEdges
     var description: String {
       switch self {
-      case .noDepth: "No LiDAR depth in this frame. Hold still a moment and try again."
-      case .noSurface: "The crosshair isn't on the pipe. Aim at the middle of the pipe, 0.4–1.2 m away."
-      case .notRound: "That surface looks flat, not round. Aim at the middle of the pipe."
-      case .noEdges: "Couldn't see both sides of the pipe. Step back so the whole pipe width is on screen with some background beside it."
+      case .noDepth: "Pipe · no depth yet, hold still and press again"
+      case .noSurface: "Pipe · put the circle on the pipe, 400–1200 mm away"
+      case .notRound: "Pipe · looks flat, aim at the middle of the pipe"
+      case .noEdges: "Pipe · step back so both sides of the pipe show"
       }
     }
   }
