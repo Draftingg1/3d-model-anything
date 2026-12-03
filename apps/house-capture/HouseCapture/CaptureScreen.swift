@@ -457,7 +457,7 @@ private struct RelocalizationPanel: View {
         ProgressView(value: Double(r.progress))
           .tint(.green)
         if let c = r.check, c.known > 0 {
-          Text("\(Int((c.wallKnown > 0 ? c.wallFraction : c.inlierFraction) * 100))% of the walls you see match\(c.median.map { String(format: " · off by %.1f cm", $0 * 100) } ?? "")")
+          Text("\(Int((c.wallKnown > 0 ? c.wallFraction : c.inlierFraction) * 100))% of the walls you see match\(c.median.map { String(format: " · off by %.0f mm", $0 * 1000) } ?? "")")
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
           if c.needsCorner {
@@ -572,7 +572,7 @@ struct AlignmentBadge: View {
   var body: some View {
     let (text, color): (String, Color) = switch alignment.method {
     case "first": ("New scan", .blue)
-    case "relocalized": (alignment.residualMeters.map { String(format: "Matched ±%.1f cm", $0 * 100) } ?? "Matched", .green)
+    case "relocalized": (alignment.residualMeters.map { String(format: "Matched ±%.0f mm", $0 * 1000) } ?? "Matched", .green)
     case "unaligned": ("Not connected yet", .orange)
     case "manual", "icp": ("Connected", .teal)
     default: (alignment.method, .gray)

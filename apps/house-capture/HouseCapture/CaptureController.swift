@@ -548,7 +548,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     if captureReady { scanView.refeedEngine(from: arSession) }
     loadPriorPhotos()
     UINotificationFeedbackGenerator().notificationOccurred(.success)
-    show(notice: residual.map { "Lined up with your earlier scan (±\(String(format: "%.1f", $0 * 100)) cm). Pick up where you left off." }
+    show(notice: residual.map { "Lined up with your earlier scan (±\(String(format: "%.0f", $0 * 1000)) mm). Pick up where you left off." }
       ?? "Relocalized in \(zoneName). Pick up where you left off.")
   }
 
@@ -1403,7 +1403,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
         let p = base.assumingMemoryBound(to: Float32.self)
         var sum: Float = 0, n: Float = 0
         for dy in -3...3 { for dx in -3...3 { let v = p[(h / 2 + dy) * row + w / 2 + dx]; if v.isFinite, v > 0 { sum += v; n += 1 } } }
-        if n > 10 { let d = sum / n; if d > 2.8 { text = String(format: "Move closer: surface is %.1f m away (aim for 1–2 m)", d) } }
+        if n > 10 { let d = sum / n; if d > 2.8 { text = String(format: "Move closer: surface is %.0f mm away (aim for 1000–2000 mm)", d * 1000) } }
       }
       CVPixelBufferUnlockBaseAddress(depth, .readOnly)
     }

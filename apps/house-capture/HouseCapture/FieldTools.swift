@@ -18,7 +18,7 @@ import Vision
 // MARK: - Saved notes
 
 struct FieldNote: Codable, Identifiable, Equatable {
-  enum Kind: String, Codable { case voice, label, text, level, tape, slope, opening }
+  enum Kind: String, Codable { case voice, label, text, level, tape, slope, opening, pipe }
   var id: String
   var kind: Kind
   var text: String
@@ -51,6 +51,11 @@ struct FieldNote: Codable, Identifiable, Equatable {
   var openH: Float? = nil
   var sill: Float? = nil
   var tag: String? = nil
+  /// pipe notes (PipeGauge): outside diameter and spread (mm), suggested DN, axis direction (world, unit)
+  var pipeOD: Float? = nil
+  var pipeSpread: Float? = nil
+  var pipeDN: Int? = nil
+  var pipeAxis: [Float]? = nil
 }
 
 enum FieldNotesFile {
@@ -127,7 +132,7 @@ struct SurfaceBox {
 /// Tape and Opening: while one is switched on, the big camera button marks the points instead of taking a photo
 @MainActor
 final class PointMode: ObservableObject {
-  enum Tool { case tape, opening }
+  enum Tool { case tape, opening, pipe }
   static let shared = PointMode()
   @Published var armed: Tool?
   /// set point A / B (or corner 1 / 2) where the crosshair points
@@ -162,6 +167,7 @@ final class FieldTools: ObservableObject {
     var openW: Float? = nil
     var openH: Float? = nil
     var sill: Float? = nil
+    var pipe: PipeGauge.Result? = nil
   }
 
   @Published private(set) var notes: [FieldNote] = []
@@ -177,6 +183,9 @@ final class FieldTools: ObservableObject {
   /// tape: point A while waiting for point B, and the live distance to the crosshair
   @Published private(set) var tapeStart: SIMD3<Float>?
   @Published private(set) var liveTape: String?
+  @Published private(set) var livePipe: String?
+  private var pipeReadings: [PipeGauge.Result] = []
+  private var pipeShot: Shot?
   @Published var showingSlope = false
   /// opening: first corner while waiting for the diagonal corner, and the live size
   @Published private(set) var openStart: SIMD3<Float>?
@@ -214,7 +223,7 @@ final class FieldTools: ObservableObject {
   func armTape() {
     guard draft == nil, !listening else { return }
     if PointMode.shared.armed == .tape { cancelTape(); return }
-    cancelOpening()
+    cancelOpening(); cancelPipe()
     PointMode.shared.armed = .tape
     PointMode.shared.shutterLabel = "Point A"
     liveTape = "Tape: aim at point A and press the camera button."
@@ -223,16 +232,58 @@ final class FieldTools: ObservableObject {
   func armOpening() {
     guard draft == nil, !listening else { return }
     if PointMode.shared.armed == .opening { cancelOpening(); return }
-    cancelTape()
+    cancelTape(); cancelPipe()
     PointMode.shared.armed = .opening
     PointMode.shared.shutterLabel = "Corner 1"
     liveOpen = "Opening: aim at one corner and press the camera button."
+  }
+
+  func armPipe() {
+    guard draft == nil, !listening else { return }
+    if PointMode.shared.armed == .pipe { cancelPipe(); return }
+    cancelTape(); cancelOpening()
+    PointMode.shared.armed = .pipe
+    PointMode.shared.shutterLabel = "Pipe"
+    livePipe = "Pipe: aim at the middle of the pipe, 0.4–1.2 m away, with both sides on screen. Press the camera button."
+  }
+
+  func cancelPipe() {
+    livePipe = nil
+    pipeReadings = []
+    if PointMode.shared.armed == .pipe { PointMode.shared.armed = nil }
+  }
+
+  /// each press adds a reading; after 3 (from different spots) the note opens with the median
+  func pipeTap() {
+    guard draft == nil, let c = controller, let frame = c.arSession.currentFrame else { return }
+    guard let hit = crosshairHit() else { show("Aim the crosshair at the pipe."); return }
+    do {
+      let r = try PipeGauge.measureOrThrow(frame: frame, at: hit)
+      pipeReadings.append(r)
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      let ods = pipeReadings.map(\.od).sorted()
+      if pipeReadings.count < 3 {
+        livePipe = String(format: "Reading %ld: %.0f mm. Move a little along or around the pipe and press again (%ld more).", pipeReadings.count, r.od, 3 - pipeReadings.count)
+        if pipeReadings.count == 1 { pipeShot = snapshot()?.0 }
+        return
+      }
+      var best = pipeReadings.sorted { $0.od < $1.od }[pipeReadings.count / 2]
+      best.spread = max(best.spread, (ods.last! - ods.first!) / 2)
+      var shot = pipeShot ?? snapshot()?.0
+      shot?.position = best.front
+      let text = PipeGauge.describe(best) + String(format: " [%@ mm]", ods.map { String(format: "%.0f", $0) }.joined(separator: ", "))
+      draft = Draft(kind: .pipe, text: text + ": ", shot: shot, pipe: best)
+      cancelPipe()
+    } catch {
+      livePipe = "\(error)"
+    }
   }
 
   private func shutterPressed() {
     switch PointMode.shared.armed {
     case .tape: tapeTap()
     case .opening: openingTap()
+    case .pipe: pipeTap()
     case nil: break
     }
   }
@@ -579,7 +630,10 @@ final class FieldTools: ObservableObject {
       level: d.level, datum: d.datum ? true : nil,
       tapeTo: d.tapeTo.map { [$0.x, $0.y, $0.z] }, distance: d.distance, rise: d.rise, slope: d.slope,
       openW: d.openW, openH: d.openH, sill: d.sill,
-      tag: d.kind == .opening ? OpeningChecklist.tag(in: clean, from: toMeasure) : nil)
+      tag: d.kind == .opening ? OpeningChecklist.tag(in: clean, from: toMeasure) : nil,
+      pipeOD: d.pipe?.od, pipeSpread: d.pipe?.spread,
+      pipeDN: d.pipe.flatMap { PipeSizes.suggest(od: Double($0.od))?.dn },
+      pipeAxis: d.pipe.map { [$0.axis.x, $0.axis.y, $0.axis.z] })
     notes.append(note)
     persist()
     draft = nil
@@ -672,7 +726,7 @@ final class FieldTools: ObservableObject {
     let camRight = simd_normalize(simd_cross(fwd, up))
     let centres = walls.map { SIMD3<Float>($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z) }
     let roomCentre = centres.reduce(SIMD3<Float>(repeating: 0), +) / Float(max(centres.count, 1))
-    func f1(_ x: Float) -> String { String(format: "%.1f", x) }
+
 
     var out: [GapReport.Wall] = []
     for (k, w) in walls.enumerated() {
@@ -746,7 +800,7 @@ final class FieldTools: ObservableObject {
             while e + 1 < ny && rowGap[e + 1] { e += 1 }
             let lo = Float(j) * cell, hi = min(H, Float(e + 1) * cell)
             let what = lo < 0.05 ? "bottom" : (hi > H - 0.05 ? "top" : "band")
-            missing.append("\(what.capitalized) \(f1(lo))–\(f1(hi)) m high not seen")
+            missing.append("\(what.capitalized) \(Int(lo * 1000))–\(Int(hi * 1000)) mm high not seen")
             j = e + 1
           } else { j += 1 }
         }
@@ -769,13 +823,13 @@ final class FieldTools: ObservableObject {
               if flip { (lo, hi) = (W - hi, W - lo) }
               let part: String
               if lo < 0.05 { part = "left end" } else if hi > W - 0.05 { part = "right end" } else { part = "middle part" }
-              missing.append("The \(part) (\(f1(lo))–\(f1(hi)) m from the left corner) not seen")
+              missing.append("The \(part) (\(Int(lo * 1000))–\(Int(hi * 1000)) mm from the left corner) not seen")
               i = e + 1
             } else { i += 1 }
           }
         }
       }
-      out.append(.init(title: "\(f1(W)) m wall \(whereIs)", percent: percent, missing: missing))
+      out.append(.init(title: "\(Int(W * 1000)) mm wall \(whereIs)", percent: percent, missing: missing))
     }
     out.sort { $0.percent < $1.percent }
     var extra: [String] = []
@@ -827,6 +881,7 @@ struct FieldToolsOverlay: View {
                 toolButton("arrow.left.and.right", label: "Tape", on: pointMode.armed == .tape) { tools.armTape() }
                 toolButton("level", label: "Slope") { tools.showingSlope = true }
                 toolButton("rectangle.dashed", label: "Opening", on: pointMode.armed == .opening) { tools.armOpening() }
+                toolButton("circle.circle", label: "Pipe", on: pointMode.armed == .pipe) { tools.armPipe() }
                 toolButton("cube.transparent", label: controller.fineMesh ? "Fine on" : "Fine off", on: controller.fineMesh) { controller.fineMesh.toggle() }
                 toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
                   .disabled(tools.checking)
@@ -864,6 +919,18 @@ struct FieldToolsOverlay: View {
               .foregroundStyle(.white)
               .padding(.top, 70)
               .padding(.horizontal, 70)
+          }
+          if let live = tools.livePipe {
+            HStack(spacing: 10) {
+              Image(systemName: "circle.circle").foregroundStyle(.white)
+              Text(live).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+              Button { tools.cancelPipe() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.8)) }
+                .accessibilityLabel("Cancel pipe")
+            }
+            .padding(12)
+            .background(Color.teal.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 70)
+            .padding(.horizontal, 70)
           }
           if let live = tools.liveTape {
             HStack(spacing: 10) {
@@ -1012,7 +1079,7 @@ private struct NoteDraftSheet: View {
             }
           }
         }
-        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : (draft.kind == .tape ? "Tape (add what you measured: flange to flange…)" : (draft.kind == .slope ? "Slope (add what it is: delivery pipe, pump base…)" : (draft.kind == .opening ? "Opening (pick which one above)" : "Note"))))) {
+        Section(draft.kind == .label ? "Text read from the label (edit if needed)" : (draft.kind == .level ? "Level (add what it is: pipe invert, wet well floor…)" : (draft.kind == .tape ? "Tape (add what you measured: flange to flange…)" : (draft.kind == .slope ? "Slope (add what it is: delivery pipe, pump base…)" : (draft.kind == .opening ? "Opening (pick which one above)" : (draft.kind == .pipe ? "Pipe (add what it is: delivery main, suction…; check the material)" : "Note")))))) {
           TextEditor(text: $text)
             .frame(minHeight: 110)
             .font(.body.monospaced())
@@ -1027,7 +1094,7 @@ private struct NoteDraftSheet: View {
         }
         .font(.footnote)
       }
-      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : (draft.kind == .tape ? "Tape" : (draft.kind == .slope ? "Slope" : (draft.kind == .opening ? "Opening" : "Note"))))))
+      .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : (draft.kind == .tape ? "Tape" : (draft.kind == .slope ? "Slope" : (draft.kind == .opening ? "Opening" : (draft.kind == .pipe ? "Pipe" : "Note")))))))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
@@ -1099,7 +1166,7 @@ private struct NotesListSheet: View {
         ForEach(Array(mine.reversed())) { note in
           VStack(alignment: .leading, spacing: 4) {
             Label(note.kind == .label ? "Label" : (note.kind == .voice ? "Voice" : (note.kind == .level ? "Level" : (note.kind == .tape ? "Tape" : (note.kind == .slope ? "Slope" : (note.kind == .opening ? "Opening" : "Typed"))))),
-                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : (note.kind == .tape ? "point.topleft.down.to.point.bottomright.curvepath" : (note.kind == .slope ? "level" : (note.kind == .opening ? "rectangle.dashed" : "square.and.pencil"))))))
+                  systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : (note.kind == .tape ? "point.topleft.down.to.point.bottomright.curvepath" : (note.kind == .slope ? "level" : (note.kind == .opening ? "rectangle.dashed" : (note.kind == .pipe ? "circle.circle" : "square.and.pencil")))))))
               .font(.caption.weight(.bold)).foregroundStyle(.secondary)
             Text(note.text).font(.body)
             if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(.orange) }
