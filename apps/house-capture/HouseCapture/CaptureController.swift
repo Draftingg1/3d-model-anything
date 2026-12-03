@@ -2,6 +2,7 @@ import ARKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import ImageIO
+import os
 import RoomPlan
 import SwiftUI
 import UniformTypeIdentifiers
@@ -101,6 +102,10 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   /// on-site coaching for sharper scans: "Slow down" when the camera motion would blur photos,
   /// "Move closer" when the LiDAR surface at the crosshair is far (its detail drops quickly past ~2.5 m)
   @Published private(set) var coaching: String?
+  /// share of the memory iOS lets this app use (footprint ÷ footprint + what's left before iOS closes the app)
+  @Published private(set) var memoryPercent = 0
+  private var lastMemoryCheck: CFTimeInterval = 0
+  private var memoryStage = 0 // 0 fine, 1 warned at 75 %, 2 warned at 85 %, 3 auto-saved at 90 %
   /// on-phone 1.2 cm depth fusion (DepthFusion): shown live instead of ARKit's coarse mesh
   let fusion = DepthFusion()
   @Published var fineMesh = true { didSet { scanView.fineMesh = fineMesh } }
@@ -709,6 +714,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     scanView.clearFusion()
     fusionTriangles = 0
     fusionFull = false
+    memoryStage = 0
     engine.setRoom(nil)
     scanView.showRoom(nil)
     phase = .scanning
@@ -1171,6 +1177,37 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     arSession.run(updated, options: []) // no reset: same world, RoomPlan keeps going
   }
 
+  /// iOS closes an app that uses too much memory, and the room being scanned is lost. Once a
+  /// second: 75 % warns and stops the fine mesh growing, 85 % warns again, 90 % saves the room
+  /// on its own so nothing is lost (the next room carries on in the same world).
+  private func checkMemory(now: CFTimeInterval) {
+    guard now - lastMemoryCheck > 1, !closed else { return }
+    lastMemoryCheck = now
+    guard let used = Diagnostics.memoryFootprintMB() else { return }
+    let left = Double(os_proc_available_memory()) / 1_048_576
+    guard left > 0 || used > 0 else { return }
+    let pct = Int((used / max(1, used + left) * 100).rounded())
+    if pct != memoryPercent { memoryPercent = pct }
+    guard phase == .scanning else { return }
+    if pct >= 90, memoryStage < 3 {
+      memoryStage = 3
+      diagnostics.log("memory \(pct)% (\(Int(used)) MB used, \(Int(left)) MB left): saving the room automatically", since: startedAt)
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      lastWarning = "Memory \(pct)% full: this room was saved automatically so it isn't lost. Start a new room to scan the rest."
+      finishRoom()
+    } else if pct >= 85, memoryStage < 2 {
+      memoryStage = 2
+      diagnostics.log("memory \(pct)%: second warning", since: startedAt)
+      UINotificationFeedbackGenerator().notificationOccurred(.warning)
+      lastWarning = "Memory \(pct)% full: tap Save now. At 90% the room saves itself."
+    } else if pct >= 75, memoryStage < 1 {
+      memoryStage = 1
+      diagnostics.log("memory \(pct)%: first warning, fine mesh paused", since: startedAt)
+      UINotificationFeedbackGenerator().notificationOccurred(.warning)
+      lastWarning = "Memory \(pct)% full: finish this area and save the room soon. Scan the rest as a new room."
+    }
+  }
+
   @objc private func memoryWarning() {
     guard !closed else { return }
     memoryPressureUntil = CACurrentMediaTime() + 60
@@ -1341,6 +1378,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
 
   @objc private func onDisplayLink() {
     sampleDiagnostics()
+    checkMemory(now: CACurrentMediaTime())
     updateRecovery(arSession.currentFrame, now: CACurrentMediaTime())
     guard let frame = arSession.currentFrame, frame.timestamp != previousPose?.time else { return }
     let now = CACurrentMediaTime()
@@ -1383,7 +1421,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     let budget = captureBudget
     depthRecorder.consider(frame, room: roomIndex, camera: cameraControl.state(for: frame), interval: budget.depthInterval)
     fusionFrameCounter &+= 1
-    if fusionFrameCounter % 2 == 0 { fusion.integrate(frame) }
+    if fusionFrameCounter % 2 == 0, memoryPercent < 75 { fusion.integrate(frame) } // fine mesh stops growing first when memory is tight
     if frame.timestamp - lastEvaluate > budget.evaluationInterval {
       lastEvaluate = frame.timestamp
       engine.evaluate(view: Self.enginePhoto(frame: frame, sharpness: 1, depth: nil, room: roomIndex))

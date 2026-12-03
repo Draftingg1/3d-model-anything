@@ -135,6 +135,15 @@ struct CaptureScreen: View {
             Text(scanning ? "\(controller.roomName) · \(controller.stats.percent)%" : "\(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
               .font(.subheadline.weight(.semibold).monospacedDigit())
               .lineLimit(1)
+            if scanning {
+              // memory used: iOS closes the app near 100 %; amber from 75 %, red from 85 %, room saves itself at 90 %
+              Label("\(controller.memoryPercent)%", systemImage: "memorychip")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(controller.memoryPercent >= 85 ? Color.red : (controller.memoryPercent >= 75 ? Color.orange : Color.white.opacity(0.2)), in: Capsule())
+                .accessibilityLabel("Memory \(controller.memoryPercent) percent used")
+            }
             Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.caption2.weight(.bold))
           }
           .foregroundStyle(.white)
