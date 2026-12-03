@@ -11,6 +11,10 @@ struct CaptureScreen: View {
   @State private var unmeasured: [ToMeasure] = []
   @ObservedObject private var pointMode = PointMode.shared
   @FocusState private var nameFocused: Bool
+  /// top-right pill: tap for walls, photos, New scan, map switch
+  @State private var showDetails = false
+  /// small live map in the corner (off by default to keep the camera view clear)
+  @AppStorage("showLiveMap") private var showLiveMap = false
   @Environment(\.scenePhase) private var scenePhase
   static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
 
@@ -34,22 +38,28 @@ struct CaptureScreen: View {
         }
         Spacer()
         if scanning, let issue = controller.trackingIssue {
-          VStack(alignment: .leading, spacing: 6) {
-            Label("Recovering your position", systemImage: "viewfinder.trianglebadge.exclamationmark")
-              .font(.headline)
-            Text(issue.message).font(.subheadline)
-            Text("Recording is paused. Saved photos are safe; capture resumes when your position is stable.").font(.caption)
+          HStack(spacing: 10) {
             if let url = controller.recoveryPhoto, let image = UIImage(contentsOfFile: url.path) {
-              Image(uiImage: image).resizable().scaledToFit().frame(height: 100)
-              Text("Return to this view and pan slowly.").font(.caption)
+              Image(uiImage: image).resizable().scaledToFill().frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+              Image(systemName: "viewfinder.trianglebadge.exclamationmark").font(.title3)
             }
-            Button("Save what I have", action: controller.finishRoom)
+            Text(Self.shortIssue(issue, photo: controller.recoveryPhoto != nil))
+              .font(.footnote.weight(.semibold))
+              .lineLimit(2)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Save", action: controller.finishRoom)
+              .font(.footnote.weight(.semibold))
+              .buttonStyle(.bordered)
+              .controlSize(.small)
           }
-          .padding(12)
-          .frame(maxWidth: 500, alignment: .leading)
-          .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+          .padding(.horizontal, 12)
+          .padding(.vertical, 8)
+          .frame(maxWidth: 500)
+          .background(.regularMaterial, in: Capsule())
           .padding(.horizontal)
           .accessibilityElement(children: .combine)
+          .accessibilityLabel("Paused: \(issue.message)")
         }
         if scanning, let coach = controller.coaching {
           Label(coach, systemImage: coach.hasPrefix("Slow") ? "tortoise.fill" : "arrow.down.forward.and.arrow.up.backward")
@@ -120,6 +130,21 @@ struct CaptureScreen: View {
       }
       Spacer()
       VStack(alignment: .trailing, spacing: 6) {
+        Button { withAnimation(.easeInOut(duration: 0.2)) { showDetails.toggle() } } label: {
+          HStack(spacing: 6) {
+            Text(scanning ? "\(controller.roomName) · \(controller.stats.percent)%" : "\(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
+              .font(.subheadline.weight(.semibold).monospacedDigit())
+              .lineLimit(1)
+            Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.caption2.weight(.bold))
+          }
+          .foregroundStyle(.white)
+          .padding(.horizontal, 12)
+          .frame(height: 36)
+          .background(.black.opacity(0.45), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showDetails ? "Hide scan details" : "Show scan details")
+        if showDetails {
         HStack(spacing: 10) {
           if scanning {
             VStack(spacing: 3) {
@@ -149,6 +174,13 @@ struct CaptureScreen: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        if scanning {
+          Toggle(isOn: $showLiveMap) { Label("Map", systemImage: "map").font(.caption.weight(.semibold)) }
+            .toggleStyle(.button)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        }
         if controller.hasGhost, controller.alignment.method == "relocalized", controller.phase == .betweenRooms || scanning {
           Toggle(isOn: $controller.ghostVisible) {
             Label("Earlier scan", systemImage: controller.ghostVisible ? "eye" : "eye.slash")
@@ -159,7 +191,7 @@ struct CaptureScreen: View {
           .controlSize(.small)
           .tint(.green)
         }
-        if scanning {
+        if scanning && showLiveMap {
           liveMap
         }
       }
@@ -173,7 +205,7 @@ struct CaptureScreen: View {
     VStack(spacing: 4) {
       CoverageMap(coverage: controller.coverage, camera: controller.cameraPose, photos: controller.photoPositions,
                   redSpots: controller.stats.redSpots)
-        .frame(width: 130, height: 130)
+        .frame(width: 100, height: 100)
     }
     .padding(8)
     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -223,7 +255,7 @@ struct CaptureScreen: View {
           Text("You're lined up with \(controller.zoneName). The faint green is what you scanned before\(controller.priorPhotoCount > 0 ? "; surfaces its \(controller.priorPhotoCount) photos already cover start out green" : ""). Scan a new room, or rescan one to replace it.")
             .font(.subheadline)
         } else {
-          Text("Scan each room once: as you move, a triangle mesh appears. **Green** means good photo coverage, including aligned earlier scans. **Red** needs more photos. Areas without triangles still need scanning. The white outlines are the walls, doors and windows being measured. **Photo detail** measures photography on surfaces already seen by LiDAR; it is not the percentage of the room scanned. Save and review for missing areas.")
+          Text("Walk slowly round the room. Red needs more photos, green is done.")
             .font(.subheadline)
         }
       } else {
@@ -244,8 +276,7 @@ struct CaptureScreen: View {
       if controller.requiresFreshScan {
         Text("This scan is saved. Finish this session, then tap Scan a room to continue with a fresh capture.").font(.headline)
       }
-      Text("Which room are you in?").font(.subheadline.weight(.semibold))
-      TextField("Room name", text: $controller.roomName)
+      TextField("Room name, e.g. Pump room", text: $controller.roomName)
         .textFieldStyle(.roundedBorder)
         .submitLabel(.go)
         .focused($nameFocused)
@@ -277,18 +308,15 @@ struct CaptureScreen: View {
       Toggle(isOn: $controller.outdoorMode) {
         VStack(alignment: .leading, spacing: 2) {
           Text("Outdoor / equipment").font(.subheadline.weight(.semibold))
-          Text("No room walls: just the LiDAR shape and photos. Use for containers, kiosks, pumps, valve chambers and anything outside.")
-            .font(.caption).foregroundStyle(.secondary)
+          Text("No walls, just shape and photos").font(.caption).foregroundStyle(.secondary)
         }
       }
-      Toggle("High-resolution automatic photos", isOn: $controller.highResolutionPhotos)
-        .font(.subheadline)
-      Text("Regular photos use camera frames for a lighter scan. High-resolution photos add processing and are limited to one request every 3 seconds while the phone is cool. The shutter always saves a regular photo.")
-        .font(.caption).foregroundStyle(.secondary)
+      Toggle("HD photos", isOn: $controller.highResolutionPhotos)
+        .font(.subheadline.weight(.semibold))
       Button {
         controller.startRoom()
       } label: {
-        Label(controller.canStartRoom ? "Scan \(controller.roomName)" : "Name the room to start", systemImage: "viewfinder")
+        Label(controller.canStartRoom ? "Start scan" : "Name the room to start", systemImage: "viewfinder")
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.borderedProminent)
@@ -348,20 +376,21 @@ struct CaptureScreen: View {
   private var scanControls: some View {
     VStack(spacing: 10) {
       if controller.captureReady {
-        tip(controller.quality.ready ? controller.quality.message : (controller.instruction ?? controller.quality.message))
         if controller.coveragePlateau && !controller.quality.ready {
-          tip("Photo detail isn't improving much. You can save and review what you have; you don't need to keep circling.")
+          tip("Not improving much: you can save now.")
+        } else if controller.quality.ready {
+          tip(controller.quality.message)
         }
         if controller.captureBudget.constrained { Text("Reducing background capture to keep scanning responsive.").font(.caption).foregroundStyle(.white) }
       }
       HStack(spacing: 14) {
-        Legend()
+        Spacer().frame(width: 52) // hold-to-talk mic sits here (FieldToolsOverlay)
         Button(action: controller.pause) {
           Image(systemName: "pause.fill")
         }
         .buttonStyle(.bordered)
         shutter
-        Button(controller.quality.ready ? "Finish room ✓" : "Save room") {
+        Button(controller.quality.ready ? "Finish ✓" : "Save") {
           let left = OpeningChecklist.remaining(house: controller.house, current: controller.bundle)
           if left.isEmpty { controller.finishRoom() } else { unmeasured = left }
         }
@@ -401,6 +430,7 @@ struct CaptureScreen: View {
   private func tip(_ text: String) -> some View {
     Text(text)
       .font(.caption)
+      .lineLimit(2)
       .multilineTextAlignment(.center)
       .padding(8)
       .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -418,6 +448,20 @@ struct CaptureScreen: View {
         .font(.footnote)
         .foregroundStyle(.secondary)
       Button("Close", action: onClose).buttonStyle(.borderedProminent)
+    }
+  }
+
+  /// one line for the paused pill; the full sentence stays in Diagnostics for VoiceOver
+  static func shortIssue(_ issue: TrackingRecovery.Issue, photo: Bool) -> String {
+    switch issue {
+    case .starting: "Finding position · aim at a doorway or furniture"
+    case .motion: "Paused · slow down and hold steady"
+    case .features: "Paused · aim at furniture or a doorway"
+    case .relocalizing: photo ? "Paused · go back to this view, pan slowly" : "Paused · go back to a scanned area, pan slowly"
+    case .unavailable: "Paused · hold steady"
+    case .interrupted: "Paused · aim at a scanned area"
+    case .stalled: "Paused · hold steady, or Save"
+    case .settling: "Position found · hold steady"
     }
   }
 

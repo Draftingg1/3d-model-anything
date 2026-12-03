@@ -74,7 +74,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   @Published private(set) var rooms: [RoomRecord] = []
   @Published private(set) var photoCount = 0
   private let autoPhotos = true
-  @Published var highResolutionPhotos = false
+  @Published var highResolutionPhotos = true
   /// Outdoor / equipment: no RoomPlan room-finding (walls, doors), just the LiDAR mesh, depth and photos.
   /// For containers, kiosks, pumps, valve chambers and anything scanned from outside.
   @Published var outdoorMode = false
