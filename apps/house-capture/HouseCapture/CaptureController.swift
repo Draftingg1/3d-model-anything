@@ -717,6 +717,13 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     diagnostics.log("room \(roomIndex) '\(roomName)' start", since: startedAt)
     if outdoorMode {
       diagnostics.log("outdoor / equipment mode: LiDAR mesh only, no RoomPlan", since: startedAt)
+      // RoomPlan normally starts the camera; without it the ARSession has to be run here,
+      // or the screen stays black. Keep a session that is already running (continue / an
+      // earlier room) so this room lands in the same world.
+      if arSession.configuration == nil || !sessionRunning {
+        arSession.run(Self.relocalizationConfiguration(map: nil), options: [])
+        diagnostics.log("outdoor: started ARSession (mesh + depth)", since: startedAt)
+      }
     } else {
       roomSession.run(configuration: RoomCaptureSession.Configuration())
     }
