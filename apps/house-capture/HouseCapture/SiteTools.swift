@@ -419,13 +419,14 @@ enum SiteLevels {
   static func all(_ house: HouseProject) -> [SiteLevel] {
     var out: [SiteLevel] = []
     for s in house.sessions.sorted(by: { $0.startedAt < $1.startedAt }) {
-      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level || n.kind == .tape || n.kind == .slope || n.kind == .opening {
+      for n in FieldNotesFile.load(house.bundle(for: s)) where n.kind == .level || n.kind == .tape || n.kind == .slope || n.kind == .opening || n.kind == .pipe {
         let display: String
         switch n.kind {
         case .opening:
           display = (n.openW != nil && n.openH != nil) ? String(format: "%.0f \u{00D7} %.0f", n.openW!, n.openH!) : String(format: "%.0f mm diag", n.distance ?? 0)
         case .tape: display = String(format: "%.0f mm", n.distance ?? 0)
         case .slope: display = String(format: "%.1f\u{00B0}", n.slope ?? 0)
+        case .pipe: display = String(format: "OD %.0f", n.pipeOD ?? 0) + (n.pipeDN.map { " DN\($0)" } ?? "")
         default: display = (n.datum ?? false) ? "Datum 0" : format(n.level ?? 0) + " mm"
         }
         out.append(SiteLevel(id: s.id + n.id, text: n.text, millimetres: n.level ?? 0, datum: n.datum ?? false,

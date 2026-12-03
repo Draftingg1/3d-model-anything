@@ -490,11 +490,15 @@ final class PreviewModel: ObservableObject {
     }
   }
 
-  static func format(_ meters: Float) -> String {
-    let inches = meters / 0.0254
-    let ft = Int(inches / 12), inch = Int((inches - Float(ft) * 12).rounded())
-    let imperial = inch == 12 ? "\(ft + 1)′ 0″" : "\(ft)′ \(inch)″"
-    return String(format: "%.2f m", meters) + "  ·  " + imperial
+  /// millimetres, grouped in thousands with a thin space: "2 345 mm"
+  static func format(_ meters: Float) -> String { mm(meters) + " mm" }
+
+  static func mm(_ meters: Float) -> String {
+    let n = Int((meters * 1000).rounded())
+    let s = String(abs(n))
+    var out = ""
+    for (i, ch) in s.enumerated() { if i > 0 && (s.count - i) % 3 == 0 { out.append("\u{2009}") }; out.append(ch) }
+    return (n < 0 ? "\u{2212}" : "") + out
   }
 
   // MARK: HUD
@@ -507,7 +511,7 @@ final class PreviewModel: ObservableObject {
     let candidates: [Float] = [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20]
     let len = candidates.min { abs($0 / mpp - target) < abs($1 / mpp - target) } ?? 1
     let width = CGFloat(len / mpp)
-    let label = len < 1 ? "\(Int(len * 100)) cm" : (len == len.rounded() ? "\(Int(len)) m" : String(format: "%.1f m", len))
+    let label = Self.format(len)
     if scaleBar?.label != label || abs((scaleBar?.width ?? 0) - width) > 0.5 { scaleBar = (width, label) }
   }
 
@@ -930,7 +934,7 @@ private struct CutSlider: View {
         let f = Float(1 - max(0, min(1, (g.location.y - 11) / (height - 22))))
         model.cutHeight = range.lowerBound + f * (range.upperBound - range.lowerBound)
       })
-      Text(String(format: "%.1f m", model.cutHeight)).font(.caption2.weight(.semibold)).monospacedDigit()
+      Text(PreviewModel.format(model.cutHeight)).font(.caption2.weight(.semibold)).monospacedDigit()
     }
     .padding(.vertical, 12)
     .frame(width: 56)
