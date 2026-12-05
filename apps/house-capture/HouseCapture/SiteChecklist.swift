@@ -2,31 +2,27 @@ import SwiftUI
 
 // Clarity Site: before-you-leave checklist and the flange size tool.
 
-// MARK: - Flange sizes (EN 1092-1 / SANS 1123 PN10 and PN16, mm)
+// MARK: - Flange sizes (SANS 1123 1000/3 and 1600/3, mm) – Macsteel Pipes & Fittings catalogue p33–34
 
 enum FlangeTable {
-  struct Row { var dn: Int; var pn: Int; var od: Double; var pcd: Double; var bolts: Int; var bolt: String }
+  struct Row { var dn: Int; var rating: String; var od: Double; var thick: Double; var pcd: Double; var bolts: Int; var bolt: String }
 
   static let rows: [Row] = {
-    // dn, PN10 (od, pcd, bolts, size), PN16 (od, pcd, bolts, size)
-    let t: [(Int, (Double, Double, Int, String), (Double, Double, Int, String))] = [
-      (50, (165, 125, 4, "M16"), (165, 125, 4, "M16")),
-      (65, (185, 145, 8, "M16"), (185, 145, 8, "M16")),
-      (80, (200, 160, 8, "M16"), (200, 160, 8, "M16")),
-      (100, (220, 180, 8, "M16"), (220, 180, 8, "M16")),
-      (125, (250, 210, 8, "M16"), (250, 210, 8, "M16")),
-      (150, (285, 240, 8, "M20"), (285, 240, 8, "M20")),
-      (200, (340, 295, 8, "M20"), (340, 295, 12, "M20")),
-      (250, (395, 350, 12, "M20"), (405, 355, 12, "M24")),
-      (300, (445, 400, 12, "M20"), (460, 410, 12, "M24")),
-      (350, (505, 460, 16, "M20"), (520, 470, 16, "M24")),
-      (400, (565, 515, 16, "M24"), (580, 525, 16, "M27")),
-      (450, (615, 565, 20, "M24"), (640, 585, 20, "M27")),
-      (500, (670, 620, 20, "M24"), (715, 650, 20, "M30")),
-      (600, (780, 725, 20, "M27"), (840, 770, 20, "M33")),
+    // dn, 1000/3 (od, thickness, pcd, holes, bolt), 1600/3 (od, thickness, pcd, holes, bolt)
+    // hole 18 = M16, 22 = M20, 26 = M24. Only DN50–300 are in the table we hold; bigger sizes: look them up, don't guess.
+    let t: [(Int, (Double, Double, Double, Int, String), (Double, Double, Double, Int, String))] = [
+      (50, (165, 10, 125, 4, "M16"), (165, 12, 125, 4, "M16")),
+      (65, (185, 12, 145, 4, "M16"), (185, 12, 145, 8, "M16")),
+      (80, (200, 12, 160, 4, "M16"), (200, 14, 160, 8, "M16")),
+      (100, (220, 12, 180, 8, "M16"), (220, 14, 180, 8, "M16")),
+      (125, (250, 14, 210, 8, "M16"), (250, 16, 210, 8, "M16")),
+      (150, (285, 16, 240, 8, "M20"), (285, 18, 240, 8, "M20")),
+      (200, (340, 18, 295, 8, "M20"), (340, 22, 295, 12, "M20")),
+      (250, (395, 20, 350, 12, "M20"), (405, 25, 355, 12, "M24")),
+      (300, (445, 22, 400, 12, "M20"), (460, 28, 410, 12, "M24")),
     ]
-    return t.flatMap { r in [Row(dn: r.0, pn: 10, od: r.1.0, pcd: r.1.1, bolts: r.1.2, bolt: r.1.3),
-                             Row(dn: r.0, pn: 16, od: r.2.0, pcd: r.2.1, bolts: r.2.2, bolt: r.2.3)] }
+    return t.flatMap { r in [Row(dn: r.0, rating: "1000/3", od: r.1.0, thick: r.1.1, pcd: r.1.2, bolts: r.1.3, bolt: r.1.4),
+                             Row(dn: r.0, rating: "1600/3", od: r.2.0, thick: r.2.1, pcd: r.2.2, bolts: r.2.3, bolt: r.2.4)] }
   }()
 
   /// best matches for a measured flange: outside diameter, bolt count and (optional) bolt circle
@@ -37,16 +33,11 @@ enum FlangeTable {
       if let pcd { s += abs(r.pcd - pcd) / r.pcd }
       return s
     }
-    var seen = Set<String>()
-    return rows.sorted { score($0) < score($1) }.filter { r in
-      // PN10 and PN16 rows that are identical show once
-      let k = "\(r.dn)-\(r.od)-\(r.pcd)-\(r.bolts)"
-      return seen.insert(k).inserted
-    }.prefix(3).filter { abs($0.od - od) / $0.od < 0.08 }
+    return Array(rows.sorted { score($0) < score($1) }.prefix(3).filter { abs($0.od - od) / $0.od < 0.08 })
   }
 
   static func describe(_ r: Row) -> String {
-    String(format: "DN%d PN%d · OD %.0f, PCD %.0f, %d × %@", r.dn, r.pn, r.od, r.pcd, r.bolts, r.bolt)
+    String(format: "DN%d %@ · OD %.0f, PCD %.0f, %d × %@, %.0f thick", r.dn, r.rating, r.od, r.pcd, r.bolts, r.bolt, r.thick)
   }
 }
 
@@ -68,21 +59,21 @@ struct FlangeSection: View {
       HStack { Text("Number of bolts").foregroundStyle(.secondary); Spacer(); TextField("e.g. 8", text: $bolts).keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 90) }
       HStack { Text("Bolt circle (optional)").foregroundStyle(.secondary); Spacer(); TextField("mm", text: $pcd).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 90) }
       if !od.isEmpty && matches.isEmpty {
-        Text("No PN10/PN16 flange within 8 % of that size. Check the measurement (outside edge to outside edge).").font(.footnote).foregroundStyle(.orange)
+        Text("No SANS 1123 flange (DN50–300) within 8 % of that size. Check the measurement (outside edge to outside edge).").font(.footnote).foregroundStyle(.orange)
       }
       ForEach(Array(matches.enumerated()), id: \.offset) { i, r in
         Button {
           item.values["DN"] = String(r.dn)
-          if item.kind != .pipe { item.values["PN"] = String(r.pn) }
+          if item.kind != .pipe { item.values["PN"] = r.rating }
           var note = item.values["Ends"] ?? ""
-          if item.kind == .valve && note.isEmpty { note = "Flanged PN\(r.pn)"; item.values["Ends"] = note }
+          if item.kind == .valve && note.isEmpty { note = "Flanged \(r.rating)"; item.values["Ends"] = note }
         } label: {
           Label(FlangeTable.describe(r), systemImage: i == 0 ? "checkmark.seal" : "circle.dashed")
             .font(i == 0 ? .subheadline.weight(.semibold) : .footnote)
         }
       }
     } header: { Text("Flange size") } footer: {
-      Text("Measure across the flange (tape, or Tape in the scan from edge to edge) and count the bolts. Tap a match to fill DN and PN. Table: EN 1092-1 / SANS 1123 PN10 and PN16 – check the drilling before ordering.")
+      Text("Measure across the flange (tape, or Tape in the scan from edge to edge) and count the bolts. Tap a match to fill the size and flange table. Table: SANS 1123 1000/3 and 1600/3 (Macsteel catalogue) – the bolt count tells them apart on DN65 and DN80. Check the drilling before ordering.")
     }
   }
 }

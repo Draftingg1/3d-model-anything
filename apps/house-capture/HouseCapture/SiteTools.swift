@@ -9,6 +9,9 @@ import UIKit
 import UniformTypeIdentifiers
 import Vision
 
+/// flange rating for names and lists: SANS 1123 tables ("1000/3", "1600/3") as they are, plain numbers as PN10, PN16
+func pnText(_ v: String) -> String { v.isEmpty ? "" : (v.contains("/") ? v : "PN" + v) }
+
 // Clarity Site: the pump station side of the app, per site (a "house" in the scan code).
 //  • Job details: job number, site name, client.
 //  • Walk-around video: film the site and say what is what; the spoken names become context
@@ -175,7 +178,7 @@ struct EquipmentItem: Codable, Identifiable, Equatable {
     case .motor:
       parts = [value("Make"), value("Power (kW)").isEmpty ? "" : value("Power (kW)") + " kW", value("Speed (rpm)").isEmpty ? "" : value("Speed (rpm)") + " rpm"]
     case .valve:
-      parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("PN").isEmpty ? "" : "PN" + value("PN"), value("Type")]
+      parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), pnText(value("PN")), value("Type")]
     case .flowMeter:
       parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("Make"), value("Range")]
     case .panel:
@@ -185,7 +188,7 @@ struct EquipmentItem: Codable, Identifiable, Equatable {
     case .pipe:
       parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("Material"), value("Length (m)").isEmpty ? "" : value("Length (m)") + " m"]
     case .fitting:
-      parts = [value("Type"), value("DN").isEmpty ? "" : "DN" + value("DN") + (value("DN 2 (reducer, tee)").isEmpty ? "" : "×" + value("DN 2 (reducer, tee)")), value("PN").isEmpty ? "" : "PN" + value("PN")]
+      parts = [value("Type"), value("DN").isEmpty ? "" : "DN" + value("DN") + (value("DN 2 (reducer, tee)").isEmpty ? "" : "×" + value("DN 2 (reducer, tee)")), pnText(value("PN"))]
     case .tank:
       parts = [value("Type"), value("Volume (kL)").isEmpty ? "" : value("Volume (kL)") + " kL", value("Diameter (mm)").isEmpty ? "" : "Ø" + value("Diameter (mm)")]
     case .hoist:
@@ -1075,7 +1078,6 @@ struct ItemEditor: View {
             if let s = PipeSizes.suggest(od: od) {
               Button {
                 item.values["DN"] = String(s.dn)
-                if item.value("PN").isEmpty { item.values["PN"] = "16" }
               } label: { Label("Pipe OD \(Int(od)) mm suggests DN\(s.dn) – use it", systemImage: "wand.and.stars") }
             } else {
               Text("No standard size within 6 % of \(Int(od)) mm. Check the measurement.").font(.footnote).foregroundStyle(.orange)
@@ -1161,7 +1163,7 @@ struct ItemEditor: View {
   private var valveName: String {
     var parts: [String] = []
     if !item.value("DN").isEmpty { parts.append("DN" + item.value("DN")) }
-    if !item.value("PN").isEmpty { parts.append("PN" + item.value("PN")) }
+    if !item.value("PN").isEmpty { parts.append(pnText(item.value("PN"))) }
     if !item.value("Ends").isEmpty { parts.append(item.value("Ends").uppercased()) }
     let type = item.value("Type").uppercased()
     parts.append(type.isEmpty ? "VALVE" : (type.contains("VALVE") ? type : type + " VALVE"))
@@ -1503,7 +1505,7 @@ enum SiteReport {
       case .valve:
         let dn = i.value("DN"), pn = i.value("PN")
         let type = i.value("Type").isEmpty ? "valve" : i.value("Type").lowercased() + (i.value("Type").lowercased().contains("valve") ? "" : " valve")
-        add("\(dn.isEmpty ? "" : "DN\(dn) ")\(pn.isEmpty ? "" : "PN\(pn) ")\(type)", 1, "no", i.tag)
+        add("\(dn.isEmpty ? "" : "DN\(dn) ")\(pn.isEmpty ? "" : pnText(pn) + " ")\(type)", 1, "no", i.tag)
         if !dn.isEmpty { add("DN\(dn) gasket and bolt set", 2, "no", i.tag) }
       case .pump: add(["Pump", i.value("Make"), i.value("Model")].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
       case .motor: add(["Motor", i.value("Power (kW)").isEmpty ? "" : i.value("Power (kW)") + " kW", i.value("Speed (rpm)").isEmpty ? "" : i.value("Speed (rpm)") + " rpm"].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
@@ -1515,7 +1517,7 @@ enum SiteReport {
         add("\(i.value("DN").isEmpty ? "" : "DN\(i.value("DN")) ")\(i.value("Material").isEmpty ? "" : i.value("Material") + " ")pipe", len, "m", i.tag)
       case .fitting:
         let dn2 = i.value("DN 2 (reducer, tee)")
-        add([i.value("DN").isEmpty ? "" : "DN" + i.value("DN") + (dn2.isEmpty ? "" : "×" + dn2), i.value("PN").isEmpty ? "" : "PN" + i.value("PN"), i.value("Type").isEmpty ? "fitting" : i.value("Type").lowercased()].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
+        add([i.value("DN").isEmpty ? "" : "DN" + i.value("DN") + (dn2.isEmpty ? "" : "×" + dn2), pnText(i.value("PN")), i.value("Type").isEmpty ? "fitting" : i.value("Type").lowercased()].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
       case .cableTray:
         let len = Double(i.value("Length (m)").replacingOccurrences(of: ",", with: ".")) ?? 0
         add("\(i.value("Width (mm)").isEmpty ? "" : i.value("Width (mm)") + " mm ")\(i.value("Type").isEmpty ? "" : i.value("Type").lowercased() + " ")cable tray", len, "m", i.tag)
