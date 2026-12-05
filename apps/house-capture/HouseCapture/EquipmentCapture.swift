@@ -11,7 +11,7 @@ enum EquipmentModels {
   static func folder(site: URL, itemID: String) -> URL { site.appendingPathComponent("equipment/\(itemID)", isDirectory: true) }
   static func modelPath(_ itemID: String) -> String { "equipment/\(itemID)/model.usdz" }
 
-  static var supported: Bool { ObjectCaptureSession.isSupported && PhotogrammetrySession.isSupported }
+  @MainActor static var supported: Bool { ObjectCaptureSession.isSupported && PhotogrammetrySession.isSupported }
 
   /// MB of capture photos kept for an item (they can be deleted once the model is built)
   static func photosMB(site: URL, itemID: String) -> Double {
