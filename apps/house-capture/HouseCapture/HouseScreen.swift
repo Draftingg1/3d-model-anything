@@ -28,6 +28,7 @@ struct HouseScreen: View {
   @State private var error: String?
   @State private var deletingSession: HouseProject.Session?
   @State private var backingUp: URL?
+  @State private var scanningObject = false
   @State private var backup: (text: String, ok: Bool) = ("", true)
 
   var body: some View {
@@ -101,6 +102,7 @@ struct HouseScreen: View {
       }
     } message: { Text("This cannot be undone. Shared recordings needed by other areas are kept.") }
     .sheet(item: $sharing) { url in ShareSheet(items: [url]) }
+    .sheet(isPresented: $scanningObject) { if let house { ScanObjectScreen(house: house) } }
     .sheet(item: $backingUp) { url in
       FolderExporter(url: url) { ok in
         if ok, let house { SiteBackup.markDone(house) }
@@ -184,9 +186,14 @@ struct HouseScreen: View {
       }.padding(.horizontal, 24).padding(.bottom, 20)
     }
     .safeAreaInset(edge: .bottom) {
-      Button { onCapture(house.id, nil, nil, nil) } label: {
-        Label("Scan an area", systemImage: "viewfinder")
-      }.buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
+      HStack(spacing: 10) {
+        Button { onCapture(house.id, nil, nil, nil) } label: {
+          Label("Scan an area", systemImage: "viewfinder")
+        }.buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
+        Button { scanningObject = true } label: {
+          Label("Scan object", systemImage: "cube.transparent")
+        }.buttonStyle(FieldworkButtonStyle(filled: false))
+      }
         .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 10).background(Fieldwork.paper)
     }
   }

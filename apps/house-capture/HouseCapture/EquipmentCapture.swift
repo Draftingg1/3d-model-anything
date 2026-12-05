@@ -103,7 +103,7 @@ struct EquipmentCaptureScreen: View {
       }
       VStack {
         HStack {
-          Button { session?.cancel(); onDone(false) } label: { Image(systemName: "xmark").font(.title3.bold()).frame(width: 44, height: 44) }
+          Button { session?.cancel(); CaptureBreadcrumb.clear(); onDone(false) } label: { Image(systemName: "xmark").font(.title3.bold()).frame(width: 44, height: 44) }
             .foregroundStyle(.white).background(.black.opacity(0.45), in: Circle())
           Spacer()
           Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
@@ -153,20 +153,24 @@ struct EquipmentCaptureScreen: View {
     try? FileManager.default.removeItem(at: checkpoint)
     try? FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
     try? FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: true)
+    CaptureBreadcrumb.set("creating the capture session")
     let s = ObjectCaptureSession()
     var config = ObjectCaptureSession.Configuration()
     config.checkpointDirectory = checkpoint
+    CaptureBreadcrumb.set("starting the camera")
     s.start(imagesDirectory: images, configuration: config)
+    CaptureBreadcrumb.set("showing the camera view")
     session = s
     Task { for await done in s.userCompletedScanPassUpdates where done { passDone = true } }
     for await st in s.stateUpdates {
       switch st {
-      case .ready: state = "ready"
-      case .detecting: state = "detecting"
-      case .capturing: state = "capturing"
-      case .finishing: state = "finishing"
+      case .ready: state = "ready"; CaptureBreadcrumb.set("ready (pointing at the item)")
+      case .detecting: state = "detecting"; CaptureBreadcrumb.set("fitting the box")
+      case .capturing: state = "capturing"; CaptureBreadcrumb.set("capturing photos")
+      case .finishing: state = "finishing"; CaptureBreadcrumb.set("saving the photos")
       case .completed:
         state = "completed"
+        CaptureBreadcrumb.clear()
         onDone(true)
         return
       case .failed(let e):
@@ -228,14 +232,14 @@ struct EquipmentModelSection: View {
           Button(role: .destructive) { confirmDelete = true } label: { Label(String(format: "Delete capture photos (%.0f MB), keep the model", mb), systemImage: "trash") }
         }
       } else {
-        Button { capturing = true } label: { Label("3D scan this item", systemImage: "cube.transparent").font(.headline) }
+        Button { capturing = true } label: { Label("Scan object in detail", systemImage: "cube.transparent").font(.headline) }
           .disabled(!EquipmentModels.supported)
         if EquipmentModels.photosMB(site: store.folder, itemID: item.id) > 1 {
           Button { builder.build(item: item.id, store: store) } label: { Label("Build the model from the last capture", systemImage: "hammer") }
         }
       }
       if let e = builder.errors[item.id] { Text(e).font(.caption).foregroundStyle(.red) }
-    } header: { Text("3D model") } footer: {
+    } header: { Text("Scan object (3D model)") } footer: {
       Text(EquipmentModels.supported
            ? "Close-up photo scan of just this item: flanges, bolts and nameplate show properly. About 3–5 min walking round it twice, then 2–5 min for the phone to build it."
            : "This phone can't do Object Capture (needs an iPhone with LiDAR).")
@@ -255,5 +259,79 @@ struct EquipmentModelSection: View {
     .confirmationDialog("Delete the capture photos?", isPresented: $confirmDelete, titleVisibility: .visible) {
       Button("Delete photos, keep the model", role: .destructive) { EquipmentModels.deletePhotos(site: store.folder, itemID: item.id) }
     } message: { Text("The 3D model stays. Without the photos it can't be rebuilt later at higher quality in the office.") }
+  }
+}
+
+// MARK: - Scan object (from the site screen): pick or create the register item, then capture
+
+/// where the last capture got to, so a crash can be traced next time ("objectCaptureStep")
+enum CaptureBreadcrumb {
+  static let key = "objectCaptureStep"
+  static func set(_ step: String) { UserDefaults.standard.set(step + " · " + Date().formatted(date: .omitted, time: .standard), forKey: key) }
+  static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+  static var last: String? { UserDefaults.standard.string(forKey: key) }
+}
+
+struct ScanObjectScreen: View {
+  let house: HouseProject
+  @StateObject private var store: SiteStore
+  @ObservedObject private var builder = EquipmentModelBuilder.shared
+  @Environment(\.dismiss) private var dismiss
+  @State private var target: EquipmentItem?
+  @State private var lastCrash: String?
+
+  init(house: HouseProject) {
+    self.house = house
+    _store = StateObject(wrappedValue: SiteStore(houseURL: house.url, fallbackName: house.name))
+  }
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if let c = lastCrash {
+          Section {
+            Label("Last object scan stopped at: \(c)", systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
+          }
+        }
+        if !EquipmentModels.supported {
+          Section { Text("This phone can't do Object Capture (needs an iPhone with LiDAR).").foregroundStyle(.red) }
+        }
+        Section("Existing item") {
+          if store.site.items.isEmpty { Text("Nothing in the register yet: start a new item below.").font(.footnote).foregroundStyle(.secondary) }
+          ForEach(store.site.items.sorted { $0.tag.localizedStandardCompare($1.tag) == .orderedAscending }) { item in
+            Button { target = item } label: {
+              HStack {
+                Image(systemName: item.kind.symbol).frame(width: 26).foregroundStyle(.blue)
+                Text(item.tag).bold()
+                Text(item.summary).lineLimit(1).foregroundStyle(.secondary)
+                Spacer()
+                if let f = builder.progress[item.id] { Text("building \(Int(f * 100))%").font(.caption).foregroundStyle(.orange) }
+                else if item.model3D != nil { Image(systemName: "cube.fill").foregroundStyle(.green) }
+              }
+            }.buttonStyle(.plain).disabled(!EquipmentModels.supported)
+          }
+        }
+        Section("New item") {
+          ForEach(EquipmentKind.allCases) { k in
+            Button {
+              var item = EquipmentItem(id: SiteIO.newID(), tag: store.nextTag(k), kind: k)
+              item.location = "Scanned in detail"
+              store.upsert(item)
+              target = item
+            } label: { Label(k.title, systemImage: k.symbol) }.disabled(!EquipmentModels.supported)
+          }
+        }
+      }
+      .navigationTitle("Scan object")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+      .onAppear { lastCrash = CaptureBreadcrumb.last; CaptureBreadcrumb.clear() }
+      .fullScreenCover(item: $target) { item in
+        EquipmentCaptureScreen(folder: EquipmentModels.folder(site: store.folder, itemID: item.id), title: item.tag) { ok in
+          target = nil
+          if ok { builder.build(item: item.id, store: store) }
+        }
+      }
+    }
   }
 }

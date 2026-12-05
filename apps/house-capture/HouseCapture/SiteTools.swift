@@ -821,6 +821,7 @@ struct SiteHubScreen: View {
   @State private var levels: [SiteLevel] = []
   @State private var mentions: [ToMeasure] = []
   @State private var measured: [MeasuredOpening] = []
+  @State private var scanningObject = false
 
   init(house: HouseProject) {
     self.house = house
@@ -829,6 +830,11 @@ struct SiteHubScreen: View {
 
   var body: some View {
     List {
+      Section {
+        Button { scanningObject = true } label: {
+          Label("Scan object in detail (pump, valve set)", systemImage: "cube.transparent").font(.headline)
+        }
+      }
       Section {
         NavigationLink {
           SiteChecklistScreen(house: house, store: store)
@@ -953,6 +959,7 @@ struct SiteHubScreen: View {
       }
     }
     .navigationTitle(store.site.jobNumber.isEmpty ? "Site register" : store.site.jobNumber)
+    .sheet(isPresented: $scanningObject, onDismiss: { store.site = SiteIO.load(store.houseURL) }) { ScanObjectScreen(house: house) }
     .navigationBarTitleDisplayMode(.inline)
     .onChange(of: store.site.jobNumber) { _, _ in store.save() }
     .onChange(of: store.site.siteName) { _, _ in store.save() }
