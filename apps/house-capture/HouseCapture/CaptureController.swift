@@ -1502,7 +1502,9 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
         let p = base.assumingMemoryBound(to: Float32.self)
         var sum: Float = 0, n: Float = 0
         for dy in -3...3 { for dx in -3...3 { let v = p[(h / 2 + dy) * row + w / 2 + dx]; if v.isFinite, v > 0 { sum += v; n += 1 } } }
-        if n > 10 { let d = sum / n; if d > 2.8 { text = String(format: "Move closer: surface is %.0f mm away (aim for 1000–2000 mm)", d * 1000) } }
+        // outdoors in sun the LiDAR gets noisy sooner: warn earlier
+        let limit: Float = outdoorMode ? 2.3 : 2.8
+        if n > 10 { let d = sum / n; if d > limit { text = String(format: outdoorMode ? "Move closer: %.0f mm away (aim for 1000–2000 mm, far LiDAR is noisy in sun)" : "Move closer: surface is %.0f mm away (aim for 1000–2000 mm)", d * 1000) } }
       }
       CVPixelBufferUnlockBaseAddress(depth, .readOnly)
     }

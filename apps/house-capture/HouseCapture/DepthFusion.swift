@@ -9,7 +9,7 @@ import simd
 /// on site is what the office gets. Everything runs on one background queue.
 final class DepthFusion: @unchecked Sendable {
   static let voxel: Float = 0.012
-  static let trunc: Float = 0.036
+  static let trunc: Float = 0.05 // wider band: fewer holes and less speckle on noisy (sunny, far) depth
   static let blockSize = 8
   static let maxWeight: Float = 48
   static let maxBlocks = 60_000           // ≈ 240 MB; a large pump room is ~25k
