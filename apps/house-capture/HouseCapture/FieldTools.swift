@@ -685,7 +685,7 @@ final class FieldTools: ObservableObject {
     let spots = c.stats.redSpots.count
     let ceiling = c.stats.ceilingCovered
     guard let room = c.liveRoom, !room.walls.isEmpty else {
-      gapReport = GapReport(walls: [], notes: [], summary: "No walls measured yet. Sweep slowly around the whole room first so the app can find the walls.")
+      gapReport = GapReport(walls: [], notes: [], summary: "No walls measured yet. Sweep slowly around the whole area first so the app can find the walls.")
       return
     }
     checking = true
@@ -1153,7 +1153,7 @@ private struct GapReportSheet: View {
           }
         }
         Section {
-          Text("Walls are checked in 30 cm squares against the live LiDAR mesh. Doors and windows are left out. Furniture in front of a wall counts as seen.")
+          Text("Walls are checked in 30 cm squares against the live LiDAR mesh. Doors and windows are left out. Equipment in front of a wall counts as seen.")
             .font(.caption).foregroundStyle(.secondary)
         }
       }
@@ -1174,7 +1174,7 @@ private struct NotesListSheet: View {
       List {
         let mine = tools.notes.filter { $0.room == room }
         if mine.isEmpty {
-          Text("No notes in this room yet. Point the crosshair at something, hold the red mic and say the measurement.")
+          Text("No notes in this area yet. Point the crosshair at something, hold the red mic and say the measurement.")
             .font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(Array(mine.reversed())) { note in
@@ -1188,7 +1188,7 @@ private struct NotesListSheet: View {
           .swipeActions { Button("Delete", role: .destructive) { tools.delete(note) } }
         }
       }
-      .navigationTitle("Notes in this room")
+      .navigationTitle("Notes in this area")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
     }

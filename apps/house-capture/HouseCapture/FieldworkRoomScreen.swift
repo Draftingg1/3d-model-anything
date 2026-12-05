@@ -23,7 +23,7 @@ struct FieldworkRoomScreen: View {
       if let house, let room {
         VStack(alignment: .leading, spacing: 22) {
           VStack(alignment: .leading, spacing: 10) {
-            FieldworkEyebrow(text: "Saved room")
+            FieldworkEyebrow(text: "Saved area")
             Text(room.name).font(.largeTitle.weight(.bold)).tracking(-1)
             if let active = room.active {
               Text("SCANNED " + active.capturedAt.formatted(date: .abbreviated, time: .shortened).uppercased())
@@ -42,12 +42,12 @@ struct FieldworkRoomScreen: View {
             }
             VStack(spacing: 10) {
               Button { share(house.bundle(for: session), active.index, room.name) } label: {
-                Label(busy ? "Preparing room…" : "Share room", systemImage: "square.and.arrow.up")
+                Label(busy ? "Preparing area…" : "Share area", systemImage: "square.and.arrow.up")
               }.buttonStyle(FieldworkButtonStyle()).disabled(busy)
               Button { onCapture(house.id, room.zone, nil, room.id) } label: {
                 Label("Continue scanning", systemImage: "viewfinder")
               }.buttonStyle(FieldworkButtonStyle(filled: false)).disabled(!CaptureController.isSupported || busy)
-              Text("Start in this room so the phone can recognize your surroundings.")
+              Text("Start in this area so the phone can recognize your surroundings.")
                 .font(.caption).foregroundStyle(Fieldwork.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             FieldworkRule()
@@ -65,13 +65,13 @@ struct FieldworkRoomScreen: View {
             FieldworkRule()
             NavigationLink {
               RoomConnection(house: house, source: room, onSave: reload)
-            } label: { actionRow("Connect room", subtitle: "Match a doorway with another scan", icon: "link") }
+            } label: { actionRow("Connect area", subtitle: "Match a doorway with another scan", icon: "link") }
             FieldworkRule()
-            Text("Photo detail measures useful photography on observed surfaces. It is not the percentage of the room scanned.")
+            Text("Photo detail measures useful photography on observed surfaces. It is not the percentage of the area scanned.")
               .font(.caption).foregroundStyle(Fieldwork.secondary)
           } else {
-            ContentUnavailableView("No active scan", systemImage: "cube.transparent", description: Text("Scan this room to create its first preview."))
-            Button("Scan this room") { onCapture(house.id, room.zone, nil, room.id) }
+            ContentUnavailableView("No active scan", systemImage: "cube.transparent", description: Text("Scan this area to create its first preview."))
+            Button("Scan this area") { onCapture(house.id, room.zone, nil, room.id) }
               .buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
           }
         }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 32)
@@ -83,23 +83,23 @@ struct FieldworkRoomScreen: View {
       ToolbarItem(placement: .principal) { FieldworkEyebrow(text: house?.name ?? "3D Model Anything") }
       ToolbarItem(placement: .topBarTrailing) {
         Menu {
-          Button("Rename room", systemImage: "pencil") { name = room?.name ?? ""; renaming = true }
-          Button("Delete room", systemImage: "trash", role: .destructive) { deleting = true }
-        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Room options")
+          Button("Rename area", systemImage: "pencil") { name = room?.name ?? ""; renaming = true }
+          Button("Delete area", systemImage: "trash", role: .destructive) { deleting = true }
+        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Area options")
       }
     }
     .onAppear(perform: reload).onChange(of: generation) { _, _ in reload() }
     .sheet(item: $sharing) { ShareSheet(items: [$0]) }
-    .alert("Rename room", isPresented: $renaming) {
-      TextField("Room name", text: $name)
+    .alert("Rename area", isPresented: $renaming) {
+      TextField("Area name", text: $name)
       Button("Save") { perform { try HouseProject.renameRoom(houseID: houseID, roomID: roomID, name: name) } }
       Button("Cancel", role: .cancel) {}
     }
-    .confirmationDialog("Move room to Recently Deleted?", isPresented: $deleting, titleVisibility: .visible) {
-      Button("Delete room", role: .destructive) {
+    .confirmationDialog("Move area to Recently Deleted?", isPresented: $deleting, titleVisibility: .visible) {
+      Button("Delete area", role: .destructive) {
         perform { try HouseProject.moveRoomToTrash(houseID: houseID, roomID: roomID) }
       }
-    } message: { Text("You can restore this room and its scans from the site's Recently Deleted section.") }
+    } message: { Text("You can restore this area and its scans from the site's Recently Deleted section.") }
     .confirmationDialog("Move this scan to Recently Deleted?", isPresented: Binding(get: { deletingScan != nil }, set: { if !$0 { deletingScan = nil } }), titleVisibility: .visible) {
       Button("Delete scan", role: .destructive) {
         if let ref = deletingScan { perform { try HouseProject.deleteScan(houseID: houseID, roomID: roomID, ref: ref) } }

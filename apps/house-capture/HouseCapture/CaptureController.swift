@@ -146,7 +146,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       guard let self, !self.closed else { return }
       self.sessionNeedsRestart = true
       self.candidate = nil
-      self.lastWarning = "Position tracking stopped. Finish this room to save what is available, then finish the session and start a new capture."
+      self.lastWarning = "Position tracking stopped. Finish this area to save what is available, then finish the session and start a new capture."
       self.diagnostics.recordFailure(source: "ARKit", chain: chain, since: self.startedAt)
       self.sampleDiagnostics(force: true)
     }
@@ -250,7 +250,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     fusion.onStats = { [weak self] _, triangles, full in
       guard let self else { return }
       self.fusionTriangles = triangles
-      if full != self.fusionFull { self.fusionFull = full; if full { self.lastWarning = "Fine mesh memory is full for this room: it keeps what it has. Finish the room and start the next one." } }
+      if full != self.fusionFull { self.fusionFull = full; if full { self.lastWarning = "Fine mesh memory is full for this area: it keeps what it has. Finish the area and start the next one." } }
     }
     engine.onStats = { [weak self] stats in
       guard let self else { return }
@@ -278,7 +278,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     } else {
       zone = house.addZone(named: "")
     }
-    guard let zone else { throw CocoaError(.fileReadNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "That room is no longer available. Start a new scan."]) }
+    guard let zone else { throw CocoaError(.fileReadNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "That area is no longer available. Start a new scan."]) }
 
     var id = HouseProject.folderName(for: Date())
     var n = 2
@@ -579,7 +579,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     scanView.feed.isOn = true
     reloc.stage = .done
     phase = .betweenRooms
-    show(notice: "Saved rooms will need alignment. Use Connect room to match a doorway with another room.")
+    show(notice: "Saved areas will need alignment. Use Connect area to match a doorway with another area.")
   }
 
   /// Relocalized to the wrong place (or stuck): run the map again from scratch
@@ -622,7 +622,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     if monitorBad >= 3, !warnedDrift {
       warnedDrift = true
       diagnostics.log("alignment drift: known \(check.known) matched \(check.matched)", since: startedAt)
-      lastWarning = "The earlier scan doesn't line up any more (tracking may have reset). Finish this session and use Continue again so new rooms land in the right place."
+      lastWarning = "The earlier scan doesn't line up any more (tracking may have reset). Finish this session and use Continue again so new areas land in the right place."
     }
   }
 
@@ -969,7 +969,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     }
 
     // RoomPlan merges last: it's slow, and everything above is already safe on disk
-    finishingStep = "Merging rooms…"
+    finishingStep = "Merging areas…"
     var structureFile: String?
     var structureError: String?
     if !capturedRooms.isEmpty {
@@ -1080,7 +1080,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       }
       if mb > 40, !warnedBigMap {
         warnedBigMap = true
-        lastWarning = "Finish and save this scan before scanning another room. The next scan will start fresh to keep capture responsive."
+        lastWarning = "Finish and save this scan before scanning another area. The next scan will start fresh to keep capture responsive."
       }
     case .failure(let e):
       diagnostics.log("world map write failed: \(e.localizedDescription)", since: startedAt)
@@ -1193,18 +1193,18 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       memoryStage = 3
       diagnostics.log("memory \(pct)% (\(Int(used)) MB used, \(Int(left)) MB left): saving the room automatically", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      lastWarning = "Memory \(pct)% full: this room was saved automatically so it isn't lost. Start a new room to scan the rest."
+      lastWarning = "Memory \(pct)% full: this area was saved automatically so it isn't lost. Start a new area to scan the rest."
       finishRoom()
     } else if pct >= 85, memoryStage < 2 {
       memoryStage = 2
       diagnostics.log("memory \(pct)%: second warning", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      lastWarning = "Memory \(pct)% full: tap Save now. At 90% the room saves itself."
+      lastWarning = "Memory \(pct)% full: tap Save now. At 90% the area saves itself."
     } else if pct >= 75, memoryStage < 1 {
       memoryStage = 1
       diagnostics.log("memory \(pct)%: first warning, fine mesh paused", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      lastWarning = "Memory \(pct)% full: finish this area and save the room soon. Scan the rest as a new room."
+      lastWarning = "Memory \(pct)% full: finish this part and save soon. Scan the rest as a new area."
     }
   }
 
@@ -1230,7 +1230,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     lastDiagnosticSample = now
     if phase == .scanning, !paused, let available = CaptureReadiness.available(at: bundle.url), available < CaptureReadiness.pauseReserve {
       pause()
-      lastWarning = "Storage is almost full. Recording is paused. Finish this room to save what is available, then free space before continuing."
+      lastWarning = "Storage is almost full. Recording is paused. Finish this area to save what is available, then free space before continuing."
     }
     let frame = arSession.currentFrame
     let meshes = frame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
@@ -1283,7 +1283,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     case .limited(.initializing): "Getting started: move the phone slowly"
     case .limited(.relocalizing): "Looking for a place it knows…"
     case .limited(.excessiveMotion): "Slow down"
-    case .limited(.insufficientFeatures): "Not enough detail here: aim at furniture, doorways, corners"
+    case .limited(.insufficientFeatures): "Not enough detail here: aim at equipment, doorways, corners"
     case .limited: "Tracking limited"
     }
   }
@@ -1729,9 +1729,9 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     }
   }
 
-  private static let names = ["Living room", "Kitchen", "Dining room", "Hallway", "Bedroom", "Bathroom", "Office"]
+  private static let names = ["Pump room", "Valve chamber", "MCC room", "Wet well", "Outside", "Chlorine room", "Store"]
   static func suggestedName(for index: Int) -> String {
-    index < names.count ? names[index] : "Room \(index + 1)"
+    index < names.count ? names[index] : "Area \(index + 1)"
   }
 }
 

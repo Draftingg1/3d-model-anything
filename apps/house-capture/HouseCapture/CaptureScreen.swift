@@ -16,7 +16,7 @@ struct CaptureScreen: View {
   /// small live map in the corner (off by default to keep the camera view clear)
   @AppStorage("showLiveMap") private var showLiveMap = false
   @Environment(\.scenePhase) private var scenePhase
-  static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
+  static let roomSuggestions = ["Pump room", "Pump floor", "Valve chamber", "Wet well", "MCC room", "Chlorine room", "Generator room", "Store", "Outside yard", "Reservoir", "Inlet works", "Kiosk"]
 
   private var scanning: Bool { controller.phase == .scanning }
 
@@ -84,17 +84,17 @@ struct CaptureScreen: View {
     }
     .confirmationDialog("Not measured yet", isPresented: Binding(get: { !unmeasured.isEmpty }, set: { if !$0 { unmeasured = [] } }), titleVisibility: .visible) {
       Button("Measure them now", role: .cancel) { unmeasured = [] }
-      Button("Save room anyway") { unmeasured = []; controller.finishRoom() }
+      Button("Save area anyway") { unmeasured = []; controller.finishRoom() }
     } message: {
       Text(unmeasured.map(\.label).joined(separator: ", ") + " from the walk-around video. Tap Opening and the two opposite corners, or type the tape size later in the Site register.")
     }
     .confirmationDialog("Leave this session?", isPresented: $confirmClose, titleVisibility: .visible) {
       if !controller.rooms.isEmpty && controller.phase == .betweenRooms {
-        Button("Save \(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") and finish") {
+        Button("Save \(controller.rooms.count) area\(controller.rooms.count == 1 ? "" : "s") and finish") {
           Task { await controller.finishSession() }
         }
       }
-      Button(controller.rooms.isEmpty ? "Discard session" : "Discard session and its \(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s")", role: .destructive) {
+      Button(controller.rooms.isEmpty ? "Discard session" : "Discard session and its \(controller.rooms.count) area\(controller.rooms.count == 1 ? "" : "s")", role: .destructive) {
         controller.abandon()
         onClose()
       }
@@ -132,7 +132,7 @@ struct CaptureScreen: View {
       VStack(alignment: .trailing, spacing: 6) {
         Button { withAnimation(.easeInOut(duration: 0.2)) { showDetails.toggle() } } label: {
           HStack(spacing: 6) {
-            Text(scanning ? "\(controller.roomName) · \(controller.stats.percent)%" : "\(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
+            Text(scanning ? "\(controller.roomName) · \(controller.stats.percent)%" : "\(controller.rooms.count) area\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
               .font(.subheadline.weight(.semibold).monospacedDigit())
               .lineLimit(1)
             if scanning {
@@ -170,7 +170,7 @@ struct CaptureScreen: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
             }
-            Text("\(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
+            Text("\(controller.rooms.count) area\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
               .font(.caption.monospacedDigit())
             if controller.phase != .relocalizing {
               HStack(spacing: 6) {
@@ -231,10 +231,10 @@ struct CaptureScreen: View {
       if controller.sessionNeedsRestart {
         panel {
           Label("Scan ended", systemImage: "exclamationmark.triangle.fill").font(.headline)
-          Text("The phone lost its position. The available room data has been saved. Finish this session, then start a new capture from the site screen.")
+          Text("The phone lost its position. The available area data has been saved. Finish this session, then start a new capture from the site screen.")
             .font(.subheadline)
           roomList
-          Button("Finish and keep saved rooms") { Task { await controller.finishSession() } }
+          Button("Finish and keep saved areas") { Task { await controller.finishSession() } }
             .buttonStyle(.borderedProminent)
         }
       } else { betweenRooms }
@@ -261,10 +261,10 @@ struct CaptureScreen: View {
     panel {
       if controller.rooms.isEmpty {
         if controller.alignment.method == "relocalized" {
-          Text("You're lined up with \(controller.zoneName). The faint green is what you scanned before\(controller.priorPhotoCount > 0 ? "; surfaces its \(controller.priorPhotoCount) photos already cover start out green" : ""). Scan a new room, or rescan one to replace it.")
+          Text("You're lined up with \(controller.zoneName). The faint green is what you scanned before\(controller.priorPhotoCount > 0 ? "; surfaces its \(controller.priorPhotoCount) photos already cover start out green" : ""). Scan a new area, or rescan one to replace it.")
             .font(.subheadline)
         } else {
-          Text("Walk slowly round the room. Red needs more photos, green is done.")
+          Text("Walk slowly round the area. Red needs more photos, green is done.")
             .font(.subheadline)
         }
       } else {
@@ -275,17 +275,17 @@ struct CaptureScreen: View {
           Text("\(last.name): \(last.photographedPercent.map { "\($0)% photo detail" } ?? "not measured") · \(last.detailPhotos ?? 0) photos\(last.mesh == nil ? " · no mesh" : "")")
             .font(.footnote)
         }
-        Button("Review saved room in 3D") { reviewing = true }.buttonStyle(.borderedProminent)
+        Button("Review saved area in 3D") { reviewing = true }.buttonStyle(.borderedProminent)
         Text("Inspect the textured scan before leaving. Use coverage colours in the preview to check gaps.").font(.caption)
         roomList
-        Text("Walk into the next room, then start it. Stay in this session so the rooms line up.")
+        Text("Walk into the next area, then start it. Stay in this session so the areas line up.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
       if controller.requiresFreshScan {
-        Text("This scan is saved. Finish this session, then tap Scan a room to continue with a fresh capture.").font(.headline)
+        Text("This scan is saved. Finish this session, then tap Scan an area to continue with a fresh capture.").font(.headline)
       }
-      TextField("Room name, e.g. Pump room", text: $controller.roomName)
+      TextField("Area name, e.g. Pump room, Valve chamber", text: $controller.roomName)
         .textFieldStyle(.roundedBorder)
         .submitLabel(.go)
         .focused($nameFocused)
@@ -325,7 +325,7 @@ struct CaptureScreen: View {
       Button {
         controller.startRoom()
       } label: {
-        Label(controller.canStartRoom ? "Start scan" : "Name the room to start", systemImage: "viewfinder")
+        Label(controller.canStartRoom ? "Start scan" : "Name the area to start", systemImage: "viewfinder")
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.borderedProminent)
@@ -333,7 +333,7 @@ struct CaptureScreen: View {
       .disabled(!controller.canStartRoom)
       if !controller.rooms.isEmpty {
         HStack {
-          Button("Redo last room", role: .destructive, action: controller.discardLastRoom)
+          Button("Redo last area", role: .destructive, action: controller.discardLastRoom)
           Spacer()
           Button("Finish session") { Task { await controller.finishSession() } }
             .buttonStyle(.bordered)
@@ -349,7 +349,7 @@ struct CaptureScreen: View {
   private var pausedPanel: some View {
     panel {
       Label("Paused", systemImage: "pause.circle.fill").font(.headline)
-      Text("No photos, depth or coverage while paused. Tracking keeps running: keep the camera pointed at the room (not the floor or your pocket) so it doesn't lose its place.")
+      Text("No photos, depth or coverage while paused. Tracking keeps running: keep the camera pointed at the area (not the floor or your pocket) so it doesn't lose its place.")
         .font(.footnote)
         .foregroundStyle(.secondary)
       Button {
@@ -359,7 +359,7 @@ struct CaptureScreen: View {
       }
       .buttonStyle(.borderedProminent)
       .controlSize(.large)
-      Button("Finish room and save what is available", action: controller.finishRoom)
+      Button("Finish area and save what is available", action: controller.finishRoom)
         .buttonStyle(.bordered)
     }
   }
@@ -453,7 +453,7 @@ struct CaptureScreen: View {
         AlignmentBadge(alignment: controller.alignment)
         Text(controller.mapSummary ?? "Map not saved").font(.caption).foregroundStyle(.secondary)
       }
-      Text("Come back any time and tap **Scan a room**, or open a saved room and choose **Continue scanning from this room**. Share from the site screen (send the .zip to the office).")
+      Text("Come back any time and tap **Scan an area**, or open a saved area and choose **Continue scanning**. Share from the site screen (send the .zip to the office).")
         .font(.footnote)
         .foregroundStyle(.secondary)
       Button("Close", action: onClose).buttonStyle(.borderedProminent)
@@ -463,9 +463,9 @@ struct CaptureScreen: View {
   /// one line for the paused pill; the full sentence stays in Diagnostics for VoiceOver
   static func shortIssue(_ issue: TrackingRecovery.Issue, photo: Bool) -> String {
     switch issue {
-    case .starting: "Finding position · aim at a doorway or furniture"
+    case .starting: "Finding position · aim at a doorway or equipment"
     case .motion: "Paused · slow down and hold steady"
-    case .features: "Paused · aim at furniture or a doorway"
+    case .features: "Paused · aim at equipment or a doorway"
     case .relocalizing: photo ? "Paused · go back to this view, pan slowly" : "Paused · go back to a scanned area, pan slowly"
     case .unavailable: "Paused · hold steady"
     case .interrupted: "Paused · aim at a scanned area"
@@ -514,10 +514,10 @@ private struct RelocalizationPanel: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
           if c.needsCorner {
-            Text("Now pan across a corner, a door frame or some furniture: one flat wall can't show whether it's slid sideways.")
+            Text("Now pan across a corner, a door frame or some equipment: one flat wall can't show whether it's slid sideways.")
               .font(.caption.weight(.semibold))
           } else if c.wallKnown < 100 {
-            Text("Aim at walls and furniture you scanned before (not just the floor).")
+            Text("Aim at walls and equipment you scanned before (not just the floor).")
               .font(.caption.weight(.semibold))
           }
         }
@@ -579,17 +579,17 @@ private struct RelocalizationPanel: View {
     switch r.stage {
     case .loadingMap: "Reading the saved map."
     case .searching: "Point at an area you already scanned and move slowly. When the phone recognizes it, your earlier scan appears in green."
-    case .checking: "Hold on the area you scanned before. The green should sit right on the walls and furniture."
+    case .checking: "Hold on the area you scanned before. The green should sit right on the walls and equipment."
     case .mismatch: "The phone thinks it knows this place, but the green doesn't sit on the real surfaces. Try again from a spot with lots of detail, or start unaligned."
     case .done: ""
-    case .failed(let m): m + " You can still scan: the session gets its own frame. Use Connect room afterward to align it with another room."
+    case .failed(let m): m + " You can still scan: the session gets its own frame. Use Connect area afterward to align it with another area."
     }
   }
 
   private var tips: some View {
     VStack(alignment: .leading, spacing: 3) {
       Text("• Turn on the same lights as last time.")
-      Text("• Stand where you scanned before, like a doorway or a corner with furniture, 1–2 m back, and pan slowly.")
+      Text("• Stand where you scanned before, like a doorway or a corner with equipment, 1–2 m back, and pan slowly.")
       Text("• Bare walls and floors don't work; aim at shelves, pictures, door frames.")
       Text("• Things moved since last time? Aim at something that didn't.")
     }

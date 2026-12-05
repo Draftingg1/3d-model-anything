@@ -7,10 +7,10 @@ struct CaptureQuality {
   let photos: Int
   var ready: Bool { walls >= 3 && photos >= 8 && percent >= 85 }
   var message: String {
-    if walls < 3 { return "Measuring the room and saving photos automatically." }
+    if walls < 3 { return "Measuring the area and saving photos automatically." }
     if photos < 8 { return "Collecting useful viewpoints automatically as you scan." }
     if ready { return "Good photo detail. Save and review for gaps." }
-    return "Photos are saved automatically as you move around the room."
+    return "Photos are saved automatically as you move around the area."
   }
 }
 
