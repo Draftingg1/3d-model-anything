@@ -51,25 +51,25 @@ struct RoomConnection: View {
   var body: some View {
     Form {
       Section {
-        Text("Match the same doorway in two rooms. If it wasn't captured in both scans, continue scanning from a saved room and include both sides of the doorway.")
+        Text("Match the same doorway in two areas. If it wasn't captured in both scans, continue scanning from a saved area and include both sides of the doorway.")
         Picker("Connect \(source.name) to", selection: $targetID) {
-          Text("Choose room").tag("")
+          Text("Choose area").tag("")
           ForEach(house.rooms.filter { $0.id != source.id }) { Text($0.name).tag($0.id) }
         }
         DoorwayMap(house: house, room: source, doors: sourceDoors, selected: $sourceDoorID)
         doorPicker("Doorway in \(source.name)", doors: sourceDoors, selection: $sourceDoorID)
         if let target { DoorwayMap(house: house, room: target, doors: targetDoors, selected: $targetDoorID) }
-        doorPicker("Doorway in other room", doors: targetDoors, selection: $targetDoorID)
-        Text("Tap the matching doorway numbers on each room plan. Widths help distinguish similar openings.").font(.caption)
-        Toggle("Rooms face opposite sides of doorway", isOn: $flip)
-        if target?.zone == source.zone { Text("These rooms already share a tracking frame.") }
-        if let target, house.zone(target.zone)?.aligned != true { Text("Choose a room already placed in the house as the reference.") }
-        if sourceDoors.isEmpty || (target != nil && targetDoors.isEmpty) { Text("A doorway is missing. Capture a connecting hallway or doorway before joining these rooms.") }
-        if candidate == nil { Text("Choose compatible doorways (within 20 cm in width) in separately captured rooms with established tracking.").font(.caption) }
+        doorPicker("Doorway in other area", doors: targetDoors, selection: $targetDoorID)
+        Text("Tap the matching doorway numbers on each area plan. Widths help distinguish similar openings.").font(.caption)
+        Toggle("Areas face opposite sides of doorway", isOn: $flip)
+        if target?.zone == source.zone { Text("These areas already share a tracking frame.") }
+        if let target, house.zone(target.zone)?.aligned != true { Text("Choose an area already placed in the site as the reference.") }
+        if sourceDoors.isEmpty || (target != nil && targetDoors.isEmpty) { Text("A doorway is missing. Capture a connecting hallway or doorway before joining these areas.") }
+        if candidate == nil { Text("Choose compatible doorways (within 20 cm in width) in separately captured areas with established tracking.").font(.caption) }
         Button("Preview connection") { previewing = true; checked = true }.disabled(candidate == nil)
-        Text("Check walls, floor levels, and which side of the doorway each room occupies. This is a manual placement, not an automatic match.").font(.caption)
+        Text("Check walls, floor levels, and which side of the doorway each area occupies. This is a manual placement, not an automatic match.").font(.caption)
         let companions = house.rooms.filter { $0.zone == source.zone && $0.id != source.id }.map(\.name)
-        if !companions.isEmpty { Text("Also moves with this room: " + companions.joined(separator: ", ")).font(.caption) }
+        if !companions.isEmpty { Text("Also moves with this area: " + companions.joined(separator: ", ")).font(.caption) }
         Button("Save connection") {
           guard let candidate, let ref = source.active, let session = house.session(ref.session), let zone = candidate.zone(session.zone) else { return }
           do {
@@ -83,7 +83,7 @@ struct RoomConnection: View {
         if let error { Text(error).foregroundStyle(.red) }
       }
     }
-    .navigationTitle("Connect rooms")
+    .navigationTitle("Connect areas")
     .onChange(of: targetID) { _, _ in targetDoorID = ""; checked = false }
     .onChange(of: sourceDoorID) { _, _ in checked = false }
     .onChange(of: targetDoorID) { _, _ in checked = false }

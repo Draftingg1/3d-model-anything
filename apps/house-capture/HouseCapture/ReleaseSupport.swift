@@ -94,7 +94,7 @@ struct AppHelpScreen: View {
         if let url = publicURL("HouseCaptureSupportURL") { Link("Contact support", destination: url) }
       }
       Section("Permissions") {
-        Text("The camera is used only while capturing rooms. Importing and reviewing saved scans does not require camera access.")
+        Text("The camera is used only while scanning sites. Importing and reviewing saved scans does not require camera access.")
         Button("Open app settings") {
           if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         }

@@ -101,7 +101,7 @@ struct PreviewSource {
     let hidden = Set(sessions.filter { !$0.aligned && $0.index != sessions.first?.index }.map(\.index))
     let n = rooms.count
     return PreviewSource(title: house.name,
-                         subtitle: "\(n) room\(n == 1 ? "" : "s") · \(sessions.count) session\(sessions.count == 1 ? "" : "s")",
+                         subtitle: "\(n) area\(n == 1 ? "" : "s") · \(sessions.count) session\(sessions.count == 1 ? "" : "s")",
                          sessions: sessions, rooms: rooms, hiddenSessions: hidden)
   }
 
@@ -114,7 +114,7 @@ struct PreviewSource {
     let deleted = house.deletedRooms.flatMap { $0.room.history }.filter { $0.session == session.id }
     let rooms = roomsInBundle(s).filter { room in !deleted.contains { $0.index == room.index } }
     return PreviewSource(title: s.title,
-                         subtitle: "\(rooms.count) room\(rooms.count == 1 ? "" : "s") · \(s.alignment)",
+                         subtitle: "\(rooms.count) area\(rooms.count == 1 ? "" : "s") · \(s.alignment)",
                          sessions: [s], rooms: rooms)
   }
 
@@ -136,7 +136,7 @@ struct PreviewSource {
     return files.compactMap { f -> Int? in
       guard f.hasPrefix("room-"), f.hasSuffix(".ply") else { return nil }
       return Int(f.dropFirst(5).dropLast(4))
-    }.sorted().map { roomEntry(s, index: $0, name: "Room \($0 + 1)") }
+    }.sorted().map { roomEntry(s, index: $0, name: "Area \($0 + 1)") }
   }
 
   // MARK: photos

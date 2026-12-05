@@ -29,10 +29,10 @@ enum ScanImport {
     try fm.createDirectory(at: HouseProject.root, withIntermediateDirectories: true)
     try CaptureReadiness.requireStorage(at: HouseProject.root, bytes: bytes + CaptureReadiness.reserve)
     let id = "import-" + UUID().uuidString
-    var house = HouseProject(id: id, name: manifest.rooms.count == 1 ? manifest.rooms[0].name : (manifest.houseName ?? "Imported rooms"), createdAt: Date())
+    var house = HouseProject(id: id, name: manifest.rooms.count == 1 ? manifest.rooms[0].name : (manifest.houseName ?? "Imported areas"), createdAt: Date())
     var committed = false
     defer { if !committed { try? fm.removeItem(at: house.url) } }
-    let zone = house.addZone(named: "Imported rooms")
+    let zone = house.addZone(named: "Imported areas")
     for room in manifest.rooms {
       let sessionID = "room-\(room.index)"
       let bundle = try ScanBundle.create(in: house, id: sessionID)
