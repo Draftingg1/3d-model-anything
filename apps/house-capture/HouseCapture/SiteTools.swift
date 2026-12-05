@@ -22,7 +22,7 @@ import Vision
 // MARK: - Model
 
 enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
-  case pump, motor, valve, flowMeter, panel, gauge, pipe
+  case pump, motor, valve, flowMeter, panel, gauge, pipe, fitting, tank, hoist, generator, kiosk, cableTray, civil
   var id: String { rawValue }
   var title: String {
     switch self {
@@ -33,6 +33,13 @@ enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
     case .panel: return "Panel / MCC"
     case .gauge: return "Pressure gauge"
     case .pipe: return "Pipe run"
+    case .fitting: return "Fitting"
+    case .tank: return "Tank"
+    case .hoist: return "Hoist / crane beam"
+    case .generator: return "Generator"
+    case .kiosk: return "Kiosk / DB"
+    case .cableTray: return "Cable tray"
+    case .civil: return "Civil (plinth, sump, chamber)"
     }
   }
   var plural: String {
@@ -44,6 +51,13 @@ enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
     case .panel: return "Panels / MCC"
     case .gauge: return "Pressure gauges"
     case .pipe: return "Pipe runs"
+    case .fitting: return "Fittings"
+    case .tank: return "Tanks"
+    case .hoist: return "Hoists / crane beams"
+    case .generator: return "Generators"
+    case .kiosk: return "Kiosks / DBs"
+    case .cableTray: return "Cable trays"
+    case .civil: return "Civil"
     }
   }
   var prefix: String {
@@ -55,6 +69,13 @@ enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
     case .panel: return "MCC"
     case .gauge: return "PG"
     case .pipe: return "L"
+    case .fitting: return "F"
+    case .tank: return "T"
+    case .hoist: return "H"
+    case .generator: return "G"
+    case .kiosk: return "K"
+    case .cableTray: return "CT"
+    case .civil: return "C"
     }
   }
   var symbol: String {
@@ -66,17 +87,43 @@ enum EquipmentKind: String, Codable, CaseIterable, Identifiable {
     case .panel: return "rectangle.split.3x3"
     case .gauge: return "gauge"
     case .pipe: return "line.diagonal"
+    case .fitting: return "arrow.triangle.branch"
+    case .tank: return "cylinder"
+    case .hoist: return "arrow.up.and.down.square"
+    case .generator: return "bolt.fill"
+    case .kiosk: return "door.left.hand.closed"
+    case .cableTray: return "line.3.horizontal"
+    case .civil: return "square.stack.3d.up"
     }
   }
   var fields: [String] {
     switch self {
-    case .pump: return ["Make", "Model", "Serial", "Flow", "Head", "Power (kW)", "Speed (rpm)"]
+    case .pump: return ["Make", "Model", "Serial", "Flow", "Head", "Power (kW)", "Speed (rpm)", "Suction DN", "Delivery DN", "Plinth (mm)"]
     case .motor: return ["Make", "Frame", "Power (kW)", "Speed (rpm)", "Voltage", "Current (A)"]
     case .valve: return ["Type", "Pipe OD (mm)", "DN", "PN", "Ends", "Make"]
     case .flowMeter: return ["Make", "Model", "DN", "Range"]
     case .panel: return ["Name", "Starters", "Meters", "Supply"]
     case .gauge: return ["Range", "Connection", "Location"]
     case .pipe: return ["DN", "Material", "Length (m)", "Fall", "From", "To"]
+    case .fitting: return ["Type", "DN", "DN 2 (reducer, tee)", "Angle", "PN", "Material"]
+    case .tank: return ["Type", "Diameter (mm)", "Height (mm)", "Volume (kL)", "Material", "Inlet DN", "Outlet DN"]
+    case .hoist: return ["Type", "SWL (t)", "Beam height (mm)", "Span (mm)", "Make", "Load test date"]
+    case .generator: return ["Make", "Model", "kVA", "Fuel", "Tank (L)", "ATS"]
+    case .kiosk: return ["Name", "Supply", "Main breaker (A)", "Meter", "Size (mm)"]
+    case .cableTray: return ["Width (mm)", "Height (mm)", "Length (m)", "Type", "Route"]
+    case .civil: return ["Type", "Length (mm)", "Width (mm)", "Depth / height (mm)", "Cover"]
+    }
+  }
+  /// one-tap choices for the Type field
+  var typePicks: [String] {
+    switch self {
+    case .valve: return ["Gate", "Butterfly", "Non-return", "Air valve", "Ball", "Knife gate", "Pressure reducing", "Foot valve"]
+    case .fitting: return ["Bend 90°", "Bend 45°", "Tee", "Reducer", "Flange adaptor", "Dismantling joint", "Blank flange", "Puddle pipe"]
+    case .tank: return ["Reservoir", "Elevated", "Pressure vessel", "Chemical", "Diesel"]
+    case .hoist: return ["Monorail", "Gantry", "Overhead crane", "Chain block", "Lifting eye"]
+    case .cableTray: return ["Ladder", "Perforated", "Wire mesh", "Trunking"]
+    case .civil: return ["Plinth", "Sump", "Valve chamber", "Wet well", "Manhole", "Cover slab", "Thrust block"]
+    default: return []
     }
   }
 }
@@ -135,6 +182,20 @@ struct EquipmentItem: Codable, Identifiable, Equatable {
       parts = [value("Range"), value("Location")]
     case .pipe:
       parts = [value("DN").isEmpty ? "" : "DN" + value("DN"), value("Material"), value("Length (m)").isEmpty ? "" : value("Length (m)") + " m"]
+    case .fitting:
+      parts = [value("Type"), value("DN").isEmpty ? "" : "DN" + value("DN") + (value("DN 2 (reducer, tee)").isEmpty ? "" : "×" + value("DN 2 (reducer, tee)")), value("PN").isEmpty ? "" : "PN" + value("PN")]
+    case .tank:
+      parts = [value("Type"), value("Volume (kL)").isEmpty ? "" : value("Volume (kL)") + " kL", value("Diameter (mm)").isEmpty ? "" : "Ø" + value("Diameter (mm)")]
+    case .hoist:
+      parts = [value("Type"), value("SWL (t)").isEmpty ? "" : value("SWL (t)") + " t", value("Beam height (mm)").isEmpty ? "" : "beam " + value("Beam height (mm)")]
+    case .generator:
+      parts = [value("Make"), value("kVA").isEmpty ? "" : value("kVA") + " kVA", value("Fuel")]
+    case .kiosk:
+      parts = [value("Name"), value("Supply"), value("Main breaker (A)").isEmpty ? "" : value("Main breaker (A)") + " A"]
+    case .cableTray:
+      parts = [value("Type"), value("Width (mm)").isEmpty ? "" : value("Width (mm)") + " wide", value("Length (m)").isEmpty ? "" : value("Length (m)") + " m"]
+    case .civil:
+      parts = [value("Type"), [value("Length (mm)"), value("Width (mm)"), value("Depth / height (mm)")].filter { !$0.isEmpty }.joined(separator: "×")]
     }
     let s = parts.filter { !$0.isEmpty }.joined(separator: " · ")
     return s.isEmpty ? kind.title : s
@@ -173,6 +234,8 @@ struct SiteFile: Codable {
   var datumName: String? = nil
   /// when the whole site was last copied to Files (Back up site)
   var lastBackup: Date? = nil
+  /// checklist items marked "not on this site" (SiteChecklist ids)
+  var checklistSkip: [String]? = nil
 }
 
 // MARK: - Openings to measure (said in the walk-around video)
@@ -752,6 +815,20 @@ struct SiteHubScreen: View {
 
   var body: some View {
     List {
+      Section {
+        NavigationLink {
+          SiteChecklistScreen(house: house, store: store)
+        } label: {
+          let c = SiteChecklist.make(house: house, site: store.site)
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Before you leave").font(.headline)
+              Text("\(c.filter { $0.done }.count) of \(c.count) done" + (c.contains { !$0.done } ? " · " + (c.first { !$0.done }?.title ?? "") : " · all done"))
+                .font(.caption).foregroundStyle(c.allSatisfy { $0.done } ? Color.green : Color.orange).lineLimit(1)
+            }
+          } icon: { Image(systemName: c.allSatisfy { $0.done } ? "checkmark.seal.fill" : "checklist").foregroundStyle(c.allSatisfy { $0.done } ? Color.green : Color.orange) }
+        }
+      }
       Section("Job") {
         TextField("Job number (e.g. J2513)", text: $store.site.jobNumber).textInputAutocapitalization(.characters)
         TextField("Site name", text: $store.site.siteName)
@@ -982,9 +1059,23 @@ struct ItemEditor: View {
           if item.kind == .pipe {
             Button { measuringFall = true } label: { Label("Measure the fall with the phone", systemImage: "level") }
           }
-          if item.kind == .valve {
-            Text("Order name: \(valveName)").font(.footnote.monospaced()).foregroundStyle(.secondary)
+          if !item.kind.typePicks.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack {
+                ForEach(item.kind.typePicks, id: \.self) { t in
+                  Button(t) { item.values["Type"] = t }
+                    .buttonStyle(.bordered).tint(item.value("Type") == t ? .blue : .gray).font(.footnote)
+                }
+              }
+            }
           }
+        }
+
+        if item.kind == .valve || item.kind == .fitting || item.kind == .pipe || item.kind == .flowMeter {
+          if item.kind == .valve {
+            Section { Text("Order name: \(valveName)").font(.footnote.monospaced()).foregroundStyle(.secondary) }
+          }
+          FlangeSection(item: $item)
         }
 
         Section("Condition") {
@@ -1048,7 +1139,9 @@ struct ItemEditor: View {
   }
 
   private func isNumeric(_ key: String) -> Bool {
-    ["Power (kW)", "Speed (rpm)", "Pipe OD (mm)", "DN", "PN", "Length (m)", "Current (A)", "Starters"].contains(key)
+    ["Power (kW)", "Speed (rpm)", "Pipe OD (mm)", "DN", "PN", "Length (m)", "Current (A)", "Starters", "Suction DN", "Delivery DN", "DN 2 (reducer, tee)",
+     "Diameter (mm)", "Height (mm)", "Volume (kL)", "Inlet DN", "Outlet DN", "SWL (t)", "Beam height (mm)", "Span (mm)", "kVA", "Tank (L)",
+     "Main breaker (A)", "Width (mm)", "Length (mm)", "Depth / height (mm)"].contains(key)
   }
 
   private func gotPhoto(_ image: UIImage) {
@@ -1390,6 +1483,14 @@ enum SiteReport {
       case .pipe:
         let len = Double(i.value("Length (m)").replacingOccurrences(of: ",", with: ".")) ?? 0
         add("\(i.value("DN").isEmpty ? "" : "DN\(i.value("DN")) ")\(i.value("Material").isEmpty ? "" : i.value("Material") + " ")pipe", len, "m", i.tag)
+      case .fitting:
+        let dn2 = i.value("DN 2 (reducer, tee)")
+        add([i.value("DN").isEmpty ? "" : "DN" + i.value("DN") + (dn2.isEmpty ? "" : "×" + dn2), i.value("PN").isEmpty ? "" : "PN" + i.value("PN"), i.value("Type").isEmpty ? "fitting" : i.value("Type").lowercased()].filter { !$0.isEmpty }.joined(separator: " "), 1, "no", i.tag)
+      case .cableTray:
+        let len = Double(i.value("Length (m)").replacingOccurrences(of: ",", with: ".")) ?? 0
+        add("\(i.value("Width (mm)").isEmpty ? "" : i.value("Width (mm)") + " mm ")\(i.value("Type").isEmpty ? "" : i.value("Type").lowercased() + " ")cable tray", len, "m", i.tag)
+      case .tank, .hoist, .generator, .kiosk, .civil:
+        break // existing site items: listed in the register, not ordered
       }
       if (i.condition == .fair || i.condition == .poor) && !i.action.isEmpty {
         add("Repair \(i.tag): \(i.action)", 1, "item", i.tag)
