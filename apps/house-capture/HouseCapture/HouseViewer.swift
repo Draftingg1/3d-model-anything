@@ -169,6 +169,10 @@ final class PreviewModel: ObservableObject {
       return all.sorted { ($0.session, $0.timestamp) < ($1.session, $1.timestamp) }
     }.value
     allPhotos = photoLists
+    // pipe readings as coloured, tagged pipes
+    let pipeSessions = sessions.map { (folder: $0.folder, toHouse: $0.toHouse, id: $0.id) }
+    let pipes = await Task.detached(priority: .utility) { SitePipes.list(pipeSessions) }.value
+    scene.setPipes(pipes)
     refreshPhotoList()
     scene.setPhotos(photoLists)
 

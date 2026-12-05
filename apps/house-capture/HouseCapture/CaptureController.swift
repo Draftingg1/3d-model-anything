@@ -104,6 +104,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   @Published private(set) var coaching: String?
   /// share of the memory iOS lets this app use (footprint ÷ footprint + what's left before iOS closes the app)
   @Published private(set) var memoryPercent = 0
+  /// phone temperature: 0 normal, 1 warm, 2 hot (serious), 3 critical
+  @Published private(set) var thermalLevel = 0
   private var lastMemoryCheck: CFTimeInterval = 0
   private var memoryStage = 0 // 0 fine, 1 warned at 75 %, 2 warned at 85 %, 3 auto-saved at 90 %
   /// on-phone 1.2 cm depth fusion (DepthFusion): shown live instead of ARKit's coarse mesh
@@ -1220,6 +1222,12 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   @objc private func thermalChanged() {
     guard !closed else { return }
     diagnostics.log("thermal " + Diagnostics.thermalDescription(ProcessInfo.processInfo.thermalState), since: startedAt)
+    let state = ProcessInfo.processInfo.thermalState
+    let level = state == .critical ? 3 : (state == .serious ? 2 : (state == .fair ? 1 : 0))
+    if level >= 2 && level > thermalLevel {
+      lastWarning = level == 3 ? "Phone is too hot: save this area now and let it cool in the shade." : "Phone is getting hot: keep it out of the sun, save soon."
+    }
+    thermalLevel = level
     sampleDiagnostics(force: true)
   }
 

@@ -143,6 +143,12 @@ struct CaptureScreen: View {
                 .padding(.vertical, 2)
                 .background(controller.memoryPercent >= 85 ? Color.red : (controller.memoryPercent >= 75 ? Color.orange : Color.white.opacity(0.2)), in: Capsule())
                 .accessibilityLabel("Memory \(controller.memoryPercent) percent used")
+              if controller.thermalLevel >= 2 {
+                Image(systemName: "thermometer.sun.fill").font(.caption.weight(.bold))
+                  .padding(.horizontal, 6).padding(.vertical, 2)
+                  .background(controller.thermalLevel >= 3 ? Color.red : Color.orange, in: Capsule())
+                  .accessibilityLabel("Phone is hot")
+              }
             }
             Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.caption2.weight(.bold))
           }
