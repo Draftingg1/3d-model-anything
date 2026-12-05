@@ -175,6 +175,7 @@ final class PreviewScene: NSObject, UIGestureRecognizerDelegate {
   private let roomPlanRoot = SCNNode()
   private let markersRoot = SCNNode()
   private let measureRoot = SCNNode()
+  private let pipesRoot = SCNNode()
   private let gridNode = SCNNode()
   let cameraNode = SCNNode()
   private let camera = SCNCamera()
@@ -314,7 +315,7 @@ final class PreviewScene: NSObject, UIGestureRecognizerDelegate {
     ambient.light = amb
     scene.rootNode.addChildNode(ambient)
 
-    for n in [gridNode, meshRoot, roomPlanRoot, markersRoot, measureRoot] { scene.rootNode.addChildNode(n) }
+    for n in [gridNode, meshRoot, roomPlanRoot, markersRoot, measureRoot, pipesRoot] { scene.rootNode.addChildNode(n) }
     markersRoot.isHidden = true
     roomPlanRoot.isHidden = true
     buildGrid()
@@ -1262,6 +1263,43 @@ final class PreviewScene: NSObject, UIGestureRecognizerDelegate {
       tag.constraints = [SCNBillboardConstraint()]
       tag.renderingOrder = 101
       measureRoot.addChildNode(tag)
+    }
+  }
+
+  /// pipes measured with the Pipe tool: a short cylinder at the reading, coloured by DN, with an L1/L2 tag
+  func setPipes(_ pipes: [SitePipe]) {
+    pipesRoot.childNodes.forEach { $0.removeFromParentNode() }
+    for p in pipes {
+      guard let pos = p.position else { continue }
+      let color = SitePipes.color(p.dn)
+      let r = CGFloat(max(p.od, 20) / 2000)
+      let cyl = SCNCylinder(radius: r, height: 0.7)
+      let m = SCNMaterial()
+      m.lightingModel = .physicallyBased
+      m.diffuse.contents = color.withAlphaComponent(0.85)
+      m.transparency = 0.85
+      cyl.materials = [m]
+      let n = SCNNode(geometry: cyl)
+      n.simdPosition = pos
+      if let a = p.axis {
+        let up = SIMD3<Float>(0, 1, 0)
+        if abs(simd_dot(a, up)) < 0.9999 { n.simdOrientation = simd_quatf(from: up, to: a) }
+      }
+      pipesRoot.addChildNode(n)
+      let img = Self.labelImage(p.label)
+      let h: CGFloat = 0.09
+      let plane = SCNPlane(width: h * img.size.width / img.size.height, height: h)
+      let pm = SCNMaterial()
+      pm.lightingModel = .constant
+      pm.readsFromDepthBuffer = false
+      pm.diffuse.contents = img
+      pm.isDoubleSided = true
+      plane.materials = [pm]
+      let tag = SCNNode(geometry: plane)
+      tag.simdPosition = pos + SIMD3(0, Float(r) + 0.12, 0)
+      tag.constraints = [SCNBillboardConstraint()]
+      tag.renderingOrder = 102
+      pipesRoot.addChildNode(tag)
     }
   }
 

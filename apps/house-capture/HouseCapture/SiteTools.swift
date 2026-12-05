@@ -236,6 +236,8 @@ struct SiteFile: Codable {
   var lastBackup: Date? = nil
   /// checklist items marked "not on this site" (SiteChecklist ids)
   var checklistSkip: [String]? = nil
+  /// what the tape said for scan readings (SiteLevel id → "620" or "420 x 420")
+  var tapeReadings: [String: String]? = nil
 }
 
 // MARK: - Openings to measure (said in the walk-around video)
@@ -492,6 +494,8 @@ struct SiteLevel: Identifiable {
   var session: String
   /// what the list shows on the right: "+1300 mm", "Datum 0", "620 mm", "1.2°"
   var display: String
+  /// scan values a tape can check (mm): tape [distance], opening [width, height], pipe [OD]
+  var scan: [Float] = []
 }
 
 enum SiteLevels {
@@ -508,8 +512,15 @@ enum SiteLevels {
         case .pipe: display = String(format: "OD %.0f", n.pipeOD ?? 0) + (n.pipeDN.map { " DN\($0)" } ?? "")
         default: display = (n.datum ?? false) ? ((n.level ?? 0) == 0 ? "Datum 0" : "Datum " + format(n.level ?? 0)) : format(n.level ?? 0) + " mm"
         }
+        var scan: [Float] = []
+        switch n.kind {
+        case .tape: scan = n.distance.map { [$0] } ?? []
+        case .opening: if let w = n.openW, let h = n.openH { scan = [w, h] }
+        case .pipe: scan = n.pipeOD.map { [$0] } ?? []
+        default: break
+        }
         out.append(SiteLevel(id: s.id + n.id, text: n.text, millimetres: n.level ?? 0, datum: n.datum ?? false,
-                             room: n.roomName, session: s.startedAt.formatted(date: .abbreviated, time: .shortened), display: display))
+                             room: n.roomName, session: s.startedAt.formatted(date: .abbreviated, time: .shortened), display: display, scan: scan))
       }
     }
     return out
@@ -907,6 +918,10 @@ struct SiteHubScreen: View {
         }
       }
 
+      Section {
+        NavigationLink { TapeCheckScreen(house: house, store: store) } label: { Label("Tape vs scan check", systemImage: "ruler") }
+        NavigationLink { PipeListScreen(house: house) } label: { Label("Pipe list (L1, L2… as tagged in 3D)", systemImage: "line.diagonal") }
+      }
       Section("Levels, tapes and slopes from the scans") {
         if let d = store.site.datumName, !d.isEmpty {
           Label("Site datum: " + d, systemImage: "ruler").font(.footnote.weight(.semibold))
