@@ -14,7 +14,8 @@ struct CaptureScreen: View {
   /// top-right pill: tap for walls, photos, New scan, map switch
   @State private var showDetails = false
   /// small live map in the corner (off by default to keep the camera view clear)
-  @AppStorage("showLiveMap") private var showLiveMap = false
+  @AppStorage("showGapMap") private var showLiveMap = true
+  @State private var checkingSave = false
   @Environment(\.scenePhase) private var scenePhase
   static let roomSuggestions = ["Pump room", "Pump floor", "Valve chamber", "Wet well", "MCC room", "Chlorine room", "Generator room", "Store", "Outside yard", "Reservoir", "Inlet works", "Kiosk"]
 
@@ -219,8 +220,9 @@ struct CaptureScreen: View {
   private var liveMap: some View {
     VStack(spacing: 4) {
       CoverageMap(coverage: controller.coverage, camera: controller.cameraPose, photos: controller.photoPositions,
-                  redSpots: controller.stats.redSpots)
-        .frame(width: 100, height: 100)
+                  redSpots: controller.stats.redSpots, cells: controller.stats.cells)
+        .frame(width: 140, height: 140)
+      Text("Gaps").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.8))
     }
     .padding(8)
     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -413,16 +415,53 @@ struct CaptureScreen: View {
         }
         .buttonStyle(.bordered)
         .accessibilityLabel("Save this section and carry on scanning the next")
-        Button(controller.quality.ready ? "Finish ✓" : "Save") {
-          let left = OpeningChecklist.remaining(house: controller.house, current: controller.bundle)
-          if left.isEmpty { controller.finishRoom() } else { unmeasured = left }
-        }
+        Button(controller.quality.ready ? "Finish ✓" : "Save") { checkingSave = true }
           .buttonStyle(.borderedProminent)
           .tint(controller.quality.ready ? .green : .accentColor)
           .controlSize(.large)
       }
     }
     .padding(.horizontal)
+    .sheet(isPresented: $checkingSave) { saveCheck }
+  }
+
+  private func saveArea() {
+    let left = OpeningChecklist.remaining(house: controller.house, current: controller.bundle)
+    if left.isEmpty { controller.finishRoom() } else { unmeasured = left }
+  }
+
+  /// "Check before you save": photo score and a north-up gap map of this area
+  private var saveCheck: some View {
+    let cells = controller.stats.cells
+    let gaps = Float(cells.filter { $0.z < 0.35 }.count) * CoverageEngine.cellSize * CoverageEngine.cellSize
+    let far = Float(cells.filter { $0.z >= 0.35 && $0.z < CoverageEngine.goodScore }.count) * CoverageEngine.cellSize * CoverageEngine.cellSize
+    return NavigationStack {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack(alignment: .firstTextBaseline) {
+          Text("\(controller.stats.percent)%").font(.system(size: 44, weight: .bold).monospacedDigit())
+          Text("photographed well").font(.headline).foregroundStyle(.secondary)
+        }
+        CoverageMap(coverage: controller.coverage, camera: nil, photos: controller.photoPositions,
+                    redSpots: [], cells: cells)
+          .frame(height: 300).frame(maxWidth: .infinity)
+          .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+        HStack(spacing: 14) {
+          Label(String(format: "%.1f m² no photo", gaps), systemImage: "square.fill").foregroundStyle(CoverageMap.cellColor(0))
+          Label(String(format: "%.1f m² only from far", far), systemImage: "square.fill").foregroundStyle(.orange)
+        }.font(.footnote.weight(.semibold))
+        Text("Seen from above, north up. Walk to the pink and amber squares and point the camera at them from 1–2 m, then save.")
+          .font(.footnote).foregroundStyle(.secondary)
+        Spacer()
+        Button { checkingSave = false } label: { Label("Go back and fill the gaps", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity) }
+          .buttonStyle(.borderedProminent).controlSize(.large)
+        Button { checkingSave = false; saveArea() } label: { Text("Save area").frame(maxWidth: .infinity) }
+          .buttonStyle(.bordered).controlSize(.large)
+      }
+      .padding()
+      .navigationTitle("Check before you save")
+      .navigationBarTitleDisplayMode(.inline)
+    }
+    .presentationDetents([.large])
   }
 
   private var shutter: some View {

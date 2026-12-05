@@ -105,10 +105,22 @@ struct CoverageMap: View {
   var photos: [SIMD2<Float>] = []
   /// remaining gaps from the detail pass
   var redSpots: [SIMD2<Float>] = []
+  /// gap map cells from the coverage engine (x, z, photo score): pink no photo, amber far / partly, green done
+  var cells: [SIMD3<Float>] = []
+
+  static func cellColor(_ score: Float) -> Color {
+    score < 0.35 ? Color(red: 1, green: 0.15, blue: 0.6) : (score < CoverageEngine.goodScore ? Color.orange : Color.green)
+  }
 
   var body: some View {
     Canvas { ctx, size in
-      let (toScreen, _) = projection(size: size)
+      let (toScreen, scale) = projection(size: size)
+      let side = CGFloat(CoverageEngine.cellSize * scale) + 0.6
+      for c in cells {
+        let s = toScreen(SIMD2(c.x, c.y))
+        guard s.x > -side, s.y > -side, s.x < size.width + side, s.y < size.height + side else { continue }
+        ctx.fill(Path(CGRect(x: s.x - side / 2, y: s.y - side / 2, width: side, height: side)), with: .color(Self.cellColor(c.z).opacity(0.7)))
+      }
       let line = { (a: SIMD2<Float>, b: SIMD2<Float>) -> Path in
         var p = Path()
         p.move(to: toScreen(a))
@@ -162,13 +174,13 @@ struct CoverageMap: View {
 
   /// world (x, z) → screen, fitted to everything drawn
   private func projection(size: CGSize) -> ((SIMD2<Float>) -> CGPoint, Float) {
-    let all = coverage.walls.flatMap { [$0.a, $0.b] } + coverage.previous.flatMap { [$0.0, $0.1] }
+    let all = coverage.walls.flatMap { [$0.a, $0.b] } + coverage.previous.flatMap { [$0.0, $0.1] } + cells.map { SIMD2($0.x, $0.y) }
     if let camera {
       let pos = SIMD2(camera.columns.3.x, camera.columns.3.z)
       let f = -SIMD2(camera.columns.2.x, camera.columns.2.z)
       let heading = atan2(f.x, -f.y) // clockwise from map-up
       let beta = -heading
-      let radius = max(2.5, all.map { simd_distance($0, pos) }.max() ?? 2.5) + 0.3
+      let radius = min(8, max(2.5, all.map { simd_distance($0, pos) }.max() ?? 2.5) + 0.3)
       let scale = Float(min(size.width, size.height)) / 2 / radius
       return ({ p in
         let d = p - pos

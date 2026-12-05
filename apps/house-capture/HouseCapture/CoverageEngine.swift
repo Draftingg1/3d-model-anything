@@ -48,6 +48,8 @@ final class CoverageEngine: @unchecked Sendable {
     var targetsCovered: Float = 0
     /// where the remaining gaps are (world x/z), for the map; a few hundred at most
     var redSpots: [SIMD2<Float>] = []
+    /// top-down gap map: 300 mm cells (world x, world z, average photo score 0…1)
+    var cells: [SIMD3<Float>] = []
     /// RoomPlan's ceiling / floor surfaces that are well photographed (1 if there's no layout yet)
     var ceilingCovered: Float = 1
     var floorCovered: Float = 1
@@ -131,7 +133,8 @@ final class CoverageEngine: @unchecked Sendable {
   private var statsScheduled = false
   private var ceilingFraction: Float = 1
 
-  static let goodScore: Float = 0.8 // a vertex is "done" (green) at this score: one clean photo within ~3 m
+  static let goodScore: Float = 0.8 // a vertex is "done" (green) at this score: one clean, head-on photo within ~2 m (or two from further)
+  static let cellSize: Float = 0.3
 
   // MARK: inputs
 
@@ -343,7 +346,8 @@ final class CoverageEngine: @unchecked Sendable {
     }
     // pixels per centimeter on the surface; ~4 px/cm reads fine detail (labels, trim edges)
     let pxPerCm = ph.fx * cosT / d / 100
-    return min(1, pxPerCm / 4) * ph.sharpness * occlusionFactor
+    // ~8 px/cm for full marks (≈ 1.7 m head-on): far-only surfaces stay amber instead of turning green
+    return min(1, pxPerCm / 8) * ph.sharpness * occlusionFactor
   }
 
   /// Cheap reject: the photo is too far from this anchor, or it's entirely behind the camera
@@ -641,6 +645,28 @@ final class CoverageEngine: @unchecked Sendable {
       }
       if spots.count > 400 { spots = stride(from: 0, to: spots.count, by: spots.count / 400 + 1).map { spots[$0] } }
       s.redSpots = spots
+      // gap map cells: average photo score of the scanned surface in each 300 mm square, seen from above
+      var acc: [Int64: SIMD2<Float>] = [:]
+      let cs = Self.cellSize
+      for a in self.anchors.values {
+        var i = 0
+        while i < a.world.count {
+          if a.inRoom[i] {
+            let p = a.world[i]
+            let k = (Int64(Int32(floorf(p.x / cs))) << 32) | Int64(UInt32(bitPattern: Int32(floorf(p.z / cs))))
+            acc[k, default: .zero] += SIMD2(1, min(a.score[i], 1))
+          }
+          i += 7
+        }
+      }
+      var cells: [SIMD3<Float>] = []
+      cells.reserveCapacity(acc.count)
+      for (k, v) in acc where v.x >= 2 {
+        let ix = Int32(truncatingIfNeeded: k >> 32), iz = Int32(truncatingIfNeeded: k)
+        cells.append(SIMD3(Float(ix) * cs + cs / 2, Float(iz) * cs + cs / 2, v.y / v.x))
+      }
+      if cells.count > 4000 { cells = stride(from: 0, to: cells.count, by: cells.count / 4000 + 1).map { cells[$0] } }
+      s.cells = cells
       if let onStats = self.onStats { DispatchQueue.main.async { onStats(s) } }
     }
   }
