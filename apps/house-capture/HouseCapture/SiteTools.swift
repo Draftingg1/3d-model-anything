@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreMotion
 import ImageIO
 import Speech
@@ -147,6 +148,13 @@ struct WalkVideo: Codable, Identifiable, Equatable {
   /// names picked out of what was said ("Suction pipe DN150", "Delivery main")
   var names: [String] = []
   var createdAt: Date = Date()
+  /// what was said, line by line with the time into the video (seconds); nil for videos transcribed before build 15
+  var lines: [WalkLine]? = nil
+}
+
+struct WalkLine: Codable, Hashable {
+  var t: Double
+  var text: String
 }
 
 struct SiteFile: Codable {
@@ -158,6 +166,10 @@ struct SiteFile: Codable {
   var videos: [WalkVideo] = []
   /// tape sizes typed in the register for openings from the "to measure" list ("Window 2": "420 x 420")
   var openingSizes: [String: String]? = nil
+  /// what the site datum (level 0) is, set by the first datum in any scan: "Datum 0: pump room floor"
+  var datumName: String? = nil
+  /// when the whole site was last copied to Files (Back up site)
+  var lastBackup: Date? = nil
 }
 
 // MARK: - Openings to measure (said in the walk-around video)
@@ -427,7 +439,7 @@ enum SiteLevels {
         case .tape: display = String(format: "%.0f mm", n.distance ?? 0)
         case .slope: display = String(format: "%.1f\u{00B0}", n.slope ?? 0)
         case .pipe: display = String(format: "OD %.0f", n.pipeOD ?? 0) + (n.pipeDN.map { " DN\($0)" } ?? "")
-        default: display = (n.datum ?? false) ? "Datum 0" : format(n.level ?? 0) + " mm"
+        default: display = (n.datum ?? false) ? ((n.level ?? 0) == 0 ? "Datum 0" : "Datum " + format(n.level ?? 0)) : format(n.level ?? 0) + " mm"
         }
         out.append(SiteLevel(id: s.id + n.id, text: n.text, millimetres: n.level ?? 0, datum: n.datum ?? false,
                              room: n.roomName, session: s.startedAt.formatted(date: .abbreviated, time: .shortened), display: display))
@@ -546,7 +558,7 @@ extension UIImage {
 // MARK: - Walk-around video transcription
 
 enum WalkTranscriber {
-  static func transcribe(_ video: URL) async throws -> String {
+  static func transcribe(_ video: URL) async throws -> (String, [WalkLine]) {
     let status = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
       SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
     }
@@ -572,10 +584,32 @@ enum WalkTranscriber {
         } else if let result, result.isFinal {
           done = true
           box.task = nil
-          c.resume(returning: result.bestTranscription.formattedString)
+          c.resume(returning: (result.bestTranscription.formattedString, lines(result.bestTranscription.segments)))
         }
       }
     }
+  }
+
+  /// group the recognised words into short lines: a new line after a pause, a full stop or 14 words
+  static func lines(_ segments: [SFTranscriptionSegment]) -> [WalkLine] {
+    var out: [WalkLine] = []
+    var words: [String] = []
+    var start = 0.0, lastEnd = 0.0
+    for s in segments {
+      if !words.isEmpty && (s.timestamp - lastEnd > 1.2 || words.count >= 14) {
+        out.append(WalkLine(t: start, text: words.joined(separator: " ")))
+        words = []
+      }
+      if words.isEmpty { start = s.timestamp }
+      words.append(s.substring)
+      lastEnd = s.timestamp + s.duration
+      if let c = s.substring.last, ".?!".contains(c) {
+        out.append(WalkLine(t: start, text: words.joined(separator: " ")))
+        words = []
+      }
+    }
+    if !words.isEmpty { out.append(WalkLine(t: start, text: words.joined(separator: " "))) }
+    return out
   }
 
   private static func extractAudio(_ video: URL) async throws -> URL {
@@ -782,6 +816,9 @@ struct SiteHubScreen: View {
       }
 
       Section("Levels, tapes and slopes from the scans") {
+        if let d = store.site.datumName, !d.isEmpty {
+          Label("Site datum: " + d, systemImage: "ruler").font(.footnote.weight(.semibold))
+        }
         if levels.isEmpty {
           Text("In the scan: tap Level on the floor to set the datum, then on pipe bottoms or the wet well floor. Tape measures point to point. Slope reads a pipe's fall with the phone laid on it.")
             .font(.footnote).foregroundStyle(.secondary)
@@ -1036,11 +1073,13 @@ struct WalkVideosScreen: View {
       if let working { Section { HStack { ProgressView(); Text(working).padding(.leading, 8) } } }
       ForEach(store.site.videos.sorted { $0.createdAt > $1.createdAt }) { v in
         Section(v.createdAt.formatted(date: .abbreviated, time: .shortened)) {
+          NavigationLink { WalkVideoPlayer(store: store, video: v) } label: { Label("Play video", systemImage: "play.rectangle.fill").font(.headline) }
           if v.transcript.isEmpty {
             Text("No words picked up yet.").font(.footnote).foregroundStyle(.secondary)
             Button("Transcribe again") { transcribe(v) }
           } else {
             DisclosureGroup("What was said") { Text(v.transcript).font(.footnote) }
+            if v.lines == nil { Button("Transcribe again (adds tap-to-jump times)") { transcribe(v) } }
           }
           ForEach(v.names, id: \.self) { n in
             Label(n, systemImage: "tag").swipeActions {
@@ -1078,9 +1117,10 @@ struct WalkVideosScreen: View {
     let url = store.folder.appendingPathComponent(v.file)
     Task {
       do {
-        let text = try await WalkTranscriber.transcribe(url)
-        var c = v
+        let (text, lines) = try await WalkTranscriber.transcribe(url)
+        var c = store.site.videos.first { $0.id == v.id } ?? v
         c.transcript = text
+        c.lines = lines
         let found = WalkTranscriber.names(from: text)
         for n in found where !c.names.contains(n) { c.names.append(n) }
         store.upsert(c)
@@ -1090,6 +1130,197 @@ struct WalkVideosScreen: View {
       }
       working = nil
     }
+  }
+}
+
+// MARK: - Walk-around video player (play back, jump to what was said, grab a frame)
+
+struct WalkVideoPlayer: View {
+  @ObservedObject var store: SiteStore
+  let video: WalkVideo
+  @State private var player: AVPlayer?
+  @State private var now: Double = 0
+  @State private var observer: Any?
+  @State private var grabbed: UIImage?
+  @State private var message: String?
+
+  private var url: URL { store.folder.appendingPathComponent(video.file) }
+  private var current: WalkVideo { store.site.videos.first { $0.id == video.id } ?? video }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if let player {
+        VideoPlayer(player: player).aspectRatio(9 / 16, contentMode: .fit).frame(maxHeight: 380).background(Color.black)
+      } else {
+        Color.black.frame(height: 300).overlay(ProgressView().tint(.white))
+      }
+      HStack {
+        Button { grab() } label: { Label("Grab frame", systemImage: "camera.viewfinder") }.buttonStyle(.borderedProminent)
+        Spacer()
+        Text(Self.clock(now)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+      }.padding(.horizontal, 16).padding(.vertical, 10)
+      List {
+        if let lines = current.lines, !lines.isEmpty {
+          Section("What was said · tap a line to jump there") {
+            ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
+              let playing = now >= l.t && (i + 1 >= lines.count || now < lines[i + 1].t)
+              Button { seek(l.t) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                  Text(Self.clock(l.t)).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.blue).frame(width: 44, alignment: .leading)
+                  Text(l.text).font(.subheadline).foregroundStyle(playing ? Color.primary : Color.secondary)
+                }
+              }.buttonStyle(.plain).listRowBackground(playing ? Color.blue.opacity(0.12) : nil)
+            }
+          }
+        } else if !current.transcript.isEmpty {
+          Section("What was said") {
+            Text(current.transcript).font(.footnote)
+            Text("This video was transcribed before times were kept. Use Transcribe again on the video list to get tap-to-jump lines.").font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        if !current.names.isEmpty {
+          Section("Names") { ForEach(current.names, id: \.self) { Label($0, systemImage: "tag") } }
+        }
+      }
+    }
+    .navigationTitle(video.createdAt.formatted(date: .abbreviated, time: .shortened))
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      let p = AVPlayer(url: url)
+      observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { t in now = t.seconds.isFinite ? t.seconds : 0 }
+      player = p
+    }
+    .onDisappear {
+      player?.pause()
+      if let observer { player?.removeTimeObserver(observer) }
+      observer = nil
+    }
+    .sheet(isPresented: Binding(get: { grabbed != nil }, set: { if !$0 { grabbed = nil } })) {
+      if let grabbed { GrabbedFrameSheet(store: store, image: grabbed, time: now) { m in message = m; self.grabbed = nil } }
+    }
+    .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } }
+  }
+
+  private func seek(_ t: Double) {
+    player?.seek(to: CMTime(seconds: max(0, t - 0.4), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    player?.play()
+  }
+
+  private func grab() {
+    player?.pause()
+    let at = player?.currentTime() ?? .zero
+    let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    gen.appliesPreferredTrackTransform = true
+    gen.requestedTimeToleranceBefore = .zero
+    gen.requestedTimeToleranceAfter = .zero
+    Task {
+      do {
+        let (cg, _) = try await gen.image(at: at)
+        grabbed = UIImage(cgImage: cg)
+      } catch {
+        message = "Couldn't grab the frame: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  static func clock(_ t: Double) -> String {
+    let s = Int(max(0, t))
+    return String(format: "%d:%02d", s / 60, s % 60)
+  }
+}
+
+/// what to do with a frame grabbed from the walk-around video
+struct GrabbedFrameSheet: View {
+  @ObservedObject var store: SiteStore
+  let image: UIImage
+  let time: Double
+  let done: (String?) -> Void
+  @State private var newKind: EquipmentKind?
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 260).frame(maxWidth: .infinity) }
+        Section("Add this frame to") {
+          if store.site.items.isEmpty {
+            Text("No equipment in the register yet. Start a new item below.").font(.footnote).foregroundStyle(.secondary)
+          }
+          ForEach(store.site.items.sorted { $0.tag.localizedStandardCompare($1.tag) == .orderedAscending }) { item in
+            Button { add(to: item) } label: {
+              HStack { Text(item.tag).bold().foregroundStyle(.blue); Text(item.summary).lineLimit(1); Spacer(); Image(systemName: "plus.circle") }
+            }.buttonStyle(.plain)
+          }
+        }
+        Section("New item from this frame") {
+          ForEach(EquipmentKind.allCases) { k in
+            Button { newItem(k) } label: { Label(k.title, systemImage: k.symbol) }
+          }
+        }
+      }
+      .navigationTitle("Frame at \(WalkVideoPlayer.clock(time))")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(nil) } } }
+    }
+  }
+
+  private func add(to item: EquipmentItem) {
+    guard let path = store.savePhoto(image) else { done(nil); return }
+    var c = item
+    c.photos.append(path)
+    store.upsert(c)
+    done("Frame added to \(item.tag).")
+  }
+
+  private func newItem(_ kind: EquipmentKind) {
+    guard let path = store.savePhoto(image) else { done(nil); return }
+    var item = EquipmentItem(id: SiteIO.newID(), tag: store.nextTag(kind), kind: kind)
+    item.photos = [path]
+    item.location = "From walk-around video at \(WalkVideoPlayer.clock(time))"
+    store.upsert(item)
+    done("\(item.tag) added to the register with this frame. Fill in its details in the site register.")
+  }
+}
+
+// MARK: - Back up a site to Files (OneDrive, iCloud Drive, On My iPhone)
+
+struct FolderExporter: UIViewControllerRepresentable {
+  let url: URL
+  let onDone: (Bool) -> Void
+  func makeCoordinator() -> Coordinator { Coordinator(url: url, onDone: onDone) }
+  func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+    let vc = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+    vc.delegate = context.coordinator
+    return vc
+  }
+  func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+  final class Coordinator: NSObject, UIDocumentPickerDelegate {
+    let url: URL
+    let onDone: (Bool) -> Void
+    init(url: URL, onDone: @escaping (Bool) -> Void) { self.url = url; self.onDone = onDone }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+      FolderZipper.removeArchive(url); onDone(true)
+    }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+      FolderZipper.removeArchive(url); onDone(false)
+    }
+  }
+}
+
+enum SiteBackup {
+  /// "Backed up 5 Dec 14:20" or a warning when scans are newer than the last backup
+  static func status(_ house: HouseProject) -> (text: String, ok: Bool) {
+    let last = SiteIO.load(house.url).lastBackup
+    let newest = house.sessions.map(\.startedAt).max()
+    guard let last else { return (house.sessions.isEmpty ? "Not backed up yet" : "Not backed up yet · back up before the app is re-signed", house.sessions.isEmpty) }
+    let when = last.formatted(date: .abbreviated, time: .shortened)
+    if let newest, newest > last { return ("Last backup \(when) · newer scans not backed up", false) }
+    return ("Backed up \(when)", true)
+  }
+
+  static func markDone(_ house: HouseProject) {
+    var s = SiteIO.load(house.url)
+    s.lastBackup = Date()
+    try? SiteIO.save(s, house.url)
   }
 }
 

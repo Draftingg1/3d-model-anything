@@ -36,7 +36,9 @@ struct FieldNote: Codable, Identifiable, Equatable {
   var width: Int?
   var height: Int?
   var createdAt: Date
-  /// level notes: millimetres above (+) or below (-) the datum; the datum note itself is 0
+  /// level notes: millimetres above (+) or below (-) the site datum. The datum note holds its own level
+  /// against the site datum (0 for the first datum of a site, or the number typed when the datum is
+  /// carried into another scan), so every level in every area is against the same site datum.
   var level: Float? = nil
   var datum: Bool? = nil
   /// tape notes: second point (world metres), straight distance and height difference B - A (mm)
@@ -431,10 +433,13 @@ final class FieldTools: ObservableObject {
       return
     }
     if let d = notes.last(where: { $0.datum == true }), let dp = d.position, dp.count == 3 {
-      let mm = (p.y - dp[1]) * 1000
+      let mm = (p.y - dp[1]) * 1000 + (d.level ?? 0)
       draft = Draft(kind: .level, text: "Level \(SiteLevels.format(mm)) mm: ", shot: shot, level: mm, datum: false)
+    } else if let site = controller.map({ SiteIO.load($0.house.url) }), let name = site.datumName, !name.isEmpty {
+      // the site already has a datum (set in another scan): this point's level against it is typed in
+      draft = Draft(kind: .level, text: "Datum (carried from \(name))", shot: shot, level: 0, datum: true)
     } else {
-      draft = Draft(kind: .level, text: "Datum 0: floor", shot: shot, level: 0, datum: true)
+      draft = Draft(kind: .level, text: "Site datum 0: floor", shot: shot, level: 0, datum: true)
     }
   }
 
@@ -479,7 +484,8 @@ final class FieldTools: ObservableObject {
     let flat = simd_length(SIMD2(p.x - a.x, p.z - a.z)) * 1000
     var text = String(format: "Tape %.0f mm (flat %.0f, height %@%.0f)", d, flat, rise >= 0 ? "+" : "\u{2212}", abs(rise))
     if let datum = notes.last(where: { $0.datum == true }), let dp = datum.position, dp.count == 3 {
-      text += ", levels A \(SiteLevels.format((a.y - dp[1]) * 1000)) / B \(SiteLevels.format((p.y - dp[1]) * 1000))"
+      let off = datum.level ?? 0
+      text += ", levels A \(SiteLevels.format((a.y - dp[1]) * 1000 + off)) / B \(SiteLevels.format((p.y - dp[1]) * 1000 + off))"
     }
     var shot = tapeShot ?? snap
     shot.position = a
@@ -522,7 +528,7 @@ final class FieldTools: ObservableObject {
     } else {
       text = String(format: "Opening %.0f \u{00D7} %.0f mm", w, h)
       if let datum = notes.last(where: { $0.datum == true }), let dp = datum.position, dp.count == 3 {
-        let s = (min(a.y, p.y) - dp[1]) * 1000
+        let s = (min(a.y, p.y) - dp[1]) * 1000 + (datum.level ?? 0)
         sill = s
         text += ", sill \(SiteLevels.format(s)) above datum"
       }
@@ -604,8 +610,9 @@ final class FieldTools: ObservableObject {
 
   // MARK: saving
 
-  func saveDraft(text: String) {
-    guard let d = draft, let c = controller else { draft = nil; return }
+  func saveDraft(text: String, datumLevel: Float? = nil) {
+    guard var d = draft, let c = controller else { draft = nil; return }
+    if d.datum, let datumLevel { d.level = datumLevel }
     let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !clean.isEmpty else { draft = nil; return }
     let id = Self.newID()
@@ -637,6 +644,11 @@ final class FieldTools: ObservableObject {
     notes.append(note)
     persist()
     draft = nil
+    if d.datum {
+      // the first datum of the site names the site datum; later scans carry it
+      var site = SiteIO.load(c.house.url)
+      if (site.datumName ?? "").isEmpty { site.datumName = clean; try? SiteIO.save(site, c.house.url) }
+    }
     if d.kind == .opening { refreshToMeasure() }
     show(d.shot?.position == nil ? "Note saved (no surface under the crosshair, so it isn't pinned)" : "Note saved and pinned")
   }
@@ -987,7 +999,7 @@ struct FieldToolsOverlay: View {
     .animation(.easeInOut(duration: 0.2), value: tools.listening)
     .animation(.easeInOut(duration: 0.2), value: toolsOpen)
     .sheet(item: $tools.draft) { draft in
-      NoteDraftSheet(draft: draft, context: tools.picks(for: draft.kind), onSave: { tools.saveDraft(text: $0) }, onCancel: { tools.draft = nil })
+      NoteDraftSheet(draft: draft, context: tools.picks(for: draft.kind), onSave: { tools.saveDraft(text: $0, datumLevel: $1) }, onCancel: { tools.draft = nil })
         .presentationDetents([.medium, .large])
     }
     .sheet(item: $tools.gapReport) { report in
@@ -1064,9 +1076,10 @@ struct FieldToolsOverlay: View {
 private struct NoteDraftSheet: View {
   let draft: FieldTools.Draft
   let context: [String]
-  let onSave: (String) -> Void
+  let onSave: (String, Float?) -> Void
   let onCancel: () -> Void
   @State private var text = ""
+  @State private var datumLevel = "0"
 
   var body: some View {
     NavigationStack {
@@ -1098,6 +1111,17 @@ private struct NoteDraftSheet: View {
             .frame(minHeight: 110)
             .font(.body.monospaced())
         }
+        if draft.kind == .level && draft.datum && draft.text.hasPrefix("Datum (carried") {
+          Section {
+            HStack {
+              Text("This point vs site datum")
+              TextField("0", text: $datumLevel).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+              Text("mm")
+            }
+          } header: { Text("Carry the site datum") } footer: {
+            Text("Aim at a point whose level you know against the site datum (e.g. the same floor = 0, a step down = -150), type it here. Every level in this scan is then against the site datum.")
+          }
+        }
         Section {
           if draft.shot?.position != nil {
             Label("Pinned where the crosshair pointed", systemImage: "mappin.and.ellipse")
@@ -1113,7 +1137,7 @@ private struct NoteDraftSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Save") { onSave(text) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          Button("Save") { onSave(text, Float(datumLevel.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "\u{2212}", with: "-"))) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
       .onAppear { text = draft.text }

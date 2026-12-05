@@ -27,6 +27,8 @@ struct HouseScreen: View {
   @State private var busy: String?
   @State private var error: String?
   @State private var deletingSession: HouseProject.Session?
+  @State private var backingUp: URL?
+  @State private var backup: (text: String, ok: Bool) = ("", true)
 
   var body: some View {
     Group {
@@ -45,6 +47,7 @@ struct HouseScreen: View {
       ToolbarItem(placement: .topBarTrailing) {
         if let house {
           Menu {
+            Button("Back up site to Files", systemImage: "externaldrive.badge.checkmark") { backUp(house) }
             Button("Share whole site", systemImage: "square.and.arrow.up") { share(house.url, name: house.name) }
             NavigationLink("Preview site in 3D") { HousePreviews.house(house) }
           } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Site options")
@@ -98,6 +101,13 @@ struct HouseScreen: View {
       }
     } message: { Text("This cannot be undone. Shared recordings needed by other areas are kept.") }
     .sheet(item: $sharing) { url in ShareSheet(items: [url]) }
+    .sheet(item: $backingUp) { url in
+      FolderExporter(url: url) { ok in
+        if ok, let house { SiteBackup.markDone(house) }
+        backingUp = nil
+        reload()
+      }.ignoresSafeArea()
+    }
   }
 
   // MARK: sections
@@ -112,6 +122,15 @@ struct HouseScreen: View {
         }.padding(.top, 12).padding(.bottom, 28)
         FieldworkRule()
         SiteHubLink(house: house)
+        FieldworkRule()
+        Button { backUp(house) } label: {
+          HStack(spacing: 10) {
+            Image(systemName: backup.ok ? "checkmark.icloud" : "exclamationmark.icloud").foregroundStyle(backup.ok ? Color.green : Color.orange)
+            Text(backup.text).font(.subheadline).foregroundStyle(backup.ok ? Fieldwork.secondary : Color.orange)
+            Spacer()
+            Text("Back up").font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.orange)
+          }.padding(.vertical, 14)
+        }.buttonStyle(.plain)
         FieldworkRule()
         if house.rooms.isEmpty {
           VStack(alignment: .leading, spacing: 14) {
@@ -266,6 +285,7 @@ struct HouseScreen: View {
       return
     }
     house = h
+    backup = SiteBackup.status(h)
     let snapshot = h
     Task.detached(priority: .userInitiated) {
       var out: [String: Manifest] = [:]
@@ -282,6 +302,24 @@ struct HouseScreen: View {
       self.error = error.localizedDescription
     }
     reload()
+  }
+
+  /// zip the whole site and let the user pick where it goes (OneDrive, iCloud Drive, On My iPhone)
+  private func backUp(_ house: HouseProject) {
+    busy = "Zipping the site…"
+    let folder = house.url
+    let stamp = Date().formatted(.iso8601.year().month().day())
+    let name = "\(house.name) backup \(stamp)"
+    Task.detached {
+      let result = Result { try FolderZipper.zip(folder, name: name) }
+      await MainActor.run {
+        busy = nil
+        switch result {
+        case .success(let url): backingUp = url
+        case .failure(let err): error = err.localizedDescription
+        }
+      }
+    }
   }
 
   private func share(_ folder: URL, name: String) {
