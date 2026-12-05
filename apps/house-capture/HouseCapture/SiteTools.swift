@@ -1,4 +1,5 @@
 import AVFoundation
+import ARKit
 import AVKit
 import CoreMotion
 import ImageIO
@@ -150,6 +151,8 @@ struct WalkVideo: Codable, Identifiable, Equatable {
   var createdAt: Date = Date()
   /// what was said, line by line with the time into the video (seconds); nil for videos transcribed before build 15
   var lines: [WalkLine]? = nil
+  /// site/videos/<id>.walk.json when the video was recorded with tracking (WalkTrack.swift)
+  var track: String? = nil
 }
 
 struct WalkLine: Codable, Hashable {
@@ -395,6 +398,7 @@ final class SiteStore: ObservableObject {
 
   func delete(_ video: WalkVideo) {
     if SiteIO.isSafe(video.file) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(video.file)) }
+    if let t = video.track, SiteIO.isSafe(t) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(t)) }
     site.videos.removeAll { $0.id == video.id }
     save()
   }
@@ -765,6 +769,17 @@ struct SiteHubScreen: View {
             }
           } icon: { Image(systemName: "video.badge.waveform") }
         }
+        NavigationLink {
+          SitePlanScreen(store: store)
+        } label: {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Site plan")
+              Text(store.site.videos.contains { $0.track != nil } ? "From the tracked walk · PDF and DXF" : "Record a walk video with tracking first")
+                .font(.caption).foregroundStyle(.secondary)
+            }
+          } icon: { Image(systemName: "map") }
+        }
       } footer: { Text("Names you say in the video show up as quick picks when you add notes during the scan.") }
 
       Section {
@@ -1060,19 +1075,22 @@ private struct CameraBox: Identifiable {
 struct WalkVideosScreen: View {
   @ObservedObject var store: SiteStore
   @State private var recording = false
+  @State private var walking = false
   @State private var working: String?
   @State private var newName = ""
 
   var body: some View {
     List {
       Section {
-        Button { recording = true } label: { Label("Record walk-around video", systemImage: "video.fill").font(.headline) }
+        Button { walking = true } label: { Label("Record walk video with tracking", systemImage: "figure.walk.motion").font(.headline) }
+          .disabled(!ARWorldTrackingConfiguration.isSupported)
+        Button { recording = true } label: { Label("Record plain video", systemImage: "video") }
       } footer: {
-        Text("Walk the site and talk: \u{201C}That is the suction pipe, DN150. That is the delivery main going out to the road.\u{201D} The app turns your words into text on the phone and keeps the names for the scan.")
+        Text("With tracking, the app also saves where you walked and what you pointed at, so it can draw the site plan and pin each name you say. " + "Walk the site and talk: \u{201C}That is the suction pipe, DN150. That is the delivery main going out to the road.\u{201D} The app turns your words into text on the phone and keeps the names for the scan.")
       }
       if let working { Section { HStack { ProgressView(); Text(working).padding(.leading, 8) } } }
       ForEach(store.site.videos.sorted { $0.createdAt > $1.createdAt }) { v in
-        Section(v.createdAt.formatted(date: .abbreviated, time: .shortened)) {
+        Section(v.createdAt.formatted(date: .abbreviated, time: .shortened) + (v.track != nil ? " · tracked" : "")) {
           NavigationLink { WalkVideoPlayer(store: store, video: v) } label: { Label("Play video", systemImage: "play.rectangle.fill").font(.headline) }
           if v.transcript.isEmpty {
             Text("No words picked up yet.").font(.footnote).foregroundStyle(.secondary)
@@ -1100,9 +1118,26 @@ struct WalkVideosScreen: View {
     }
     .navigationTitle("Walk-around video")
     .navigationBarTitleDisplayMode(.inline)
+    .fullScreenCover(isPresented: $walking) {
+      WalkRecordScreen { url, track in
+        walking = false
+        if let url, let track { gotTracked(url, track) }
+      }
+    }
     .fullScreenCover(isPresented: $recording) {
       CameraPicker(mode: .video, onPhoto: { _ in }, onVideo: { url in gotVideo(url) }, onDone: { recording = false }).ignoresSafeArea()
     }
+  }
+
+  private func gotTracked(_ url: URL, _ track: WalkTrackFile) {
+    guard let file = store.importVideo(url) else { return }
+    try? FileManager.default.removeItem(at: url)
+    let trackPath = (file as NSString).deletingPathExtension + ".walk.json"
+    do { try track.write(to: store.folder.appendingPathComponent(trackPath)) } catch { store.error = "The walk track wasn't saved: \(error.localizedDescription)" }
+    var v = WalkVideo(id: SiteIO.newID(), file: file)
+    v.track = trackPath
+    store.upsert(v)
+    transcribe(v)
   }
 
   private func gotVideo(_ url: URL) {
@@ -1138,6 +1173,8 @@ struct WalkVideosScreen: View {
 struct WalkVideoPlayer: View {
   @ObservedObject var store: SiteStore
   let video: WalkVideo
+  /// seconds to start at (from the site plan)
+  var startAt: Double? = nil
   @State private var player: AVPlayer?
   @State private var now: Double = 0
   @State private var observer: Any?
@@ -1189,6 +1226,7 @@ struct WalkVideoPlayer: View {
       let p = AVPlayer(url: url)
       observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { t in now = t.seconds.isFinite ? t.seconds : 0 }
       player = p
+      if let startAt { seek(startAt) }
     }
     .onDisappear {
       player?.pause()
