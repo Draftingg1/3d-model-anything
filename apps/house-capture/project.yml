@@ -25,7 +25,7 @@ targets:
       path: HouseCapture/Info.plist
       properties:
         CFBundleDisplayName: Clarity Site
-        NSCameraUsageDescription: Clarity Site uses the camera and LiDAR scanner to measure your rooms and take reference photos.
+        NSCameraUsageDescription: Clarity Site uses the camera and LiDAR scanner to measure pump stations and sites and take reference photos.
         NSMicrophoneUsageDescription: Voice notes - hold the mic button and say a measurement; it is saved where the crosshair points.
         NSSpeechRecognitionUsageDescription: Voice notes are turned into text on your phone so measurements are saved with the scan.
         # Non-LiDAR devices can import and review scans; capture is checked at runtime.
