@@ -121,7 +121,8 @@ final class ZoneReference: @unchecked Sendable { // immutable after load
     let total = files.reduce(0) { $0 + $1.vertexCount }
     // coarser clusters for bigger zones so the overlay stays a few hundred k triangles
     let cell: Float = total <= 1_500_000 ? 0.05 : total <= 4_000_000 ? 0.07 : 0.09
-    var ghostBuilder = GhostBuilder(cell: cell, maxTriangles: 600_000)
+    // big outdoor zones: a lighter ghost so Continue doesn't fill the memory before scanning starts
+    var ghostBuilder = GhostBuilder(cell: cell, maxTriangles: total <= 1_500_000 ? 400_000 : 200_000)
     var indexBuilder = SurfaceIndex.Builder()
     for (file, m) in zip(files, transforms) {
       let rot = simd_float3x3(simd_make_float3(m.columns.0), simd_make_float3(m.columns.1), simd_make_float3(m.columns.2))
@@ -632,7 +633,7 @@ enum PriorPhotos {
   /// occlusion depth grid from the closest depth frame of its session. Photos without a
   /// nearby depth frame are left out: without depth they'd "see" through walls into the next
   /// room and mark it covered. Off main (reads + inflates depth frames).
-  static func load(house: HouseProject, zone: String, excludingSession: String?, limit: Int = 2000) -> [CoverageEngine.Photo] {
+  static func load(house: HouseProject, zone: String, excludingSession: String?, limit: Int = 600) -> [CoverageEngine.Photo] {
     var out: [CoverageEngine.Photo] = []
     let sessions = house.placedSessionsInZone(zone).filter { $0.id != excludingSession }.sorted { $0.startedAt > $1.startedAt }
     for s in sessions {

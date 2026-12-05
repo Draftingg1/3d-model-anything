@@ -106,6 +106,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   @Published private(set) var memoryPercent = 0
   /// phone temperature: 0 normal, 1 warm, 2 hot (serious), 3 critical
   @Published private(set) var thermalLevel = 0
+  /// "Next section": after this area is saved, start the next section straight away
+  private var nextSectionName: String?
   private var lastMemoryCheck: CFTimeInterval = 0
   private var memoryStage = 0 // 0 fine, 1 warned at 75 %, 2 warned at 85 %, 3 auto-saved at 90 %
   /// on-phone 1.2 cm depth fusion (DepthFusion): shown live instead of ARKit's coarse mesh
@@ -681,7 +683,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     source.title = last.name
     return source
   }
-  var requiresFreshScan: Bool { warnedBigMap || rooms.count >= 4 }
+  var requiresFreshScan: Bool { warnedBigMap || rooms.count >= 10 }
 
   var selectedRoomID: String?
   var existingRooms: [HouseProject.Room] { house.rooms.filter { r in !r.history.contains { $0.session == plan.sessionID } } }
@@ -738,6 +740,32 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     sessionRunning = true
     UIApplication.shared.isIdleTimerDisabled = true
     startTicking()
+  }
+
+  /// Big sites: save this section and carry straight on with the next one ("Yard" → "Yard 2"),
+  /// in the same position frame so the sections line up, with the saved section's mesh and
+  /// coverage cleared from memory.
+  func nextSection() {
+    guard phase == .scanning else { return }
+    let name = roomName.trimmingCharacters(in: .whitespaces)
+    let parts = name.split(separator: " ")
+    var base = name.isEmpty ? "Section" : name
+    var n = 1
+    if parts.count > 1, let last = parts.last, let k = Int(last) { base = parts.dropLast().joined(separator: " "); n = k }
+    nextSectionName = "\(base) \(n + 1)"
+    diagnostics.log("next section: saving '\(name)', then '\(nextSectionName ?? "")'", since: startedAt)
+    finishRoom()
+  }
+
+  private func freeSectionMemory() {
+    engine.clearForNextSection()
+    enginePhotos.removeAll()
+    priorPhotos.removeAll()
+    scanView.clearFusion()
+    if outdoorMode, let config = arSession.configuration {
+      // drop ARKit's mesh of the saved section; tracking and the world origin carry on
+      arSession.run(config, options: [.removeExistingAnchors])
+    }
   }
 
   /// Done with this room: RoomPlan builds it, the mesh is exported. The ARSession keeps
@@ -906,6 +934,17 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     phase = .betweenRooms
     applyGhostOpacity()
     refreshCoverage()
+    if let next = nextSectionName {
+      nextSectionName = nil
+      freeSectionMemory()
+      roomName = next
+      if canStartRoom {
+        startRoom()
+        show(notice: "\(record.name) saved. Now scanning \(next): carry on from here.")
+      } else {
+        lastWarning = "\(record.name) saved. This scan is full: tap Finish, then Scan an area for the next part."
+      }
+    }
   }
 
   /// Throws away the most recently captured room (e.g. to rescan it).
@@ -1193,20 +1232,27 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     guard phase == .scanning else { return }
     if pct >= 90, memoryStage < 3 {
       memoryStage = 3
-      diagnostics.log("memory \(pct)% (\(Int(used)) MB used, \(Int(left)) MB left): saving the room automatically", since: startedAt)
+      let age = roomStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+      if age < 20 {
+        // full before anything was scanned (e.g. a big earlier scan loaded for Continue): don't save an empty area
+        diagnostics.log("memory \(pct)% at the start of the area: not saving", since: startedAt)
+        lastWarning = "Memory is already \(pct)% full (the earlier scan is big). Tap ✕ and start a new scan for this part instead of Continue."
+        return
+      }
+      diagnostics.log("memory \(pct)% (\(Int(used)) MB used, \(Int(left)) MB left): saving the section and carrying on", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      lastWarning = "Memory \(pct)% full: this area was saved automatically so it isn't lost. Start a new area to scan the rest."
-      finishRoom()
+      lastWarning = "Memory \(pct)% full: this section was saved so it isn't lost. Carrying on with the next section."
+      nextSection()
     } else if pct >= 85, memoryStage < 2 {
       memoryStage = 2
       diagnostics.log("memory \(pct)%: second warning", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      lastWarning = "Memory \(pct)% full: tap Save now. At 90% the area saves itself."
+      lastWarning = "Memory \(pct)% full: tap Next section now. At 90% it saves the section itself."
     } else if pct >= 75, memoryStage < 1 {
       memoryStage = 1
       diagnostics.log("memory \(pct)%: first warning, fine mesh paused", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      lastWarning = "Memory \(pct)% full: finish this part and save soon. Scan the rest as a new area."
+      lastWarning = "Memory \(pct)% full: finish this part and tap Next section soon."
     }
   }
 

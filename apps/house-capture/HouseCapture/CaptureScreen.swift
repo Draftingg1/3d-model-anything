@@ -405,6 +405,14 @@ struct CaptureScreen: View {
         }
         .buttonStyle(.bordered)
         shutter
+        Button { controller.nextSection() } label: {
+          VStack(spacing: 0) {
+            Image(systemName: "square.split.2x1").font(.system(size: 15, weight: .semibold))
+            Text("Next").font(.system(size: 9, weight: .bold))
+          }.frame(width: 34, height: 34)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Save this section and carry on scanning the next")
         Button(controller.quality.ready ? "Finish ✓" : "Save") {
           let left = OpeningChecklist.remaining(house: controller.house, current: controller.bundle)
           if left.isEmpty { controller.finishRoom() } else { unmeasured = left }

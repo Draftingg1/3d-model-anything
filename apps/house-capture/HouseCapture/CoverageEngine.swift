@@ -169,6 +169,17 @@ final class CoverageEngine: @unchecked Sendable {
   /// Preserve the last snapshot even if RoomPlan removes anchors while stopping.
   func remove(_ id: UUID) {}
 
+  /// Next section: the saved section's mesh and photos are on disk, so forget them here and
+  /// let memory start low again. ARKit's own mesh anchors are removed by the caller.
+  func clearForNextSection() {
+    queue.async {
+      _ = self.pending.take()
+      self.anchors.removeAll()
+      self.photos.removeAll()
+      self.publishStats()
+    }
+  }
+
   func add(_ photo: Photo) {
     queue.async {
       self.photos.append(photo)
