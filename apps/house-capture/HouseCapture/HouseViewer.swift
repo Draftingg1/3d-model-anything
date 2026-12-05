@@ -139,7 +139,7 @@ final class PreviewModel: ObservableObject {
       loadFraction = base + span
     }
     if loaded.count > 1 {
-      loadStage = "Merging rooms"
+      loadStage = "Merging areas"
       await Task.detached(priority: .userInitiated) { Self.trimSurroundings(loaded) }.value
     }
     assets = loaded
@@ -643,15 +643,15 @@ struct PreviewScreen: View {
     let shown = model.rooms.filter { model.visibleRooms.contains($0.id) }
     if shown.count == model.rooms.count { return model.source.subtitle }
     if shown.count == 1 { return shown[0].name }
-    return "\(shown.count) of \(model.rooms.count) rooms"
+    return "\(shown.count) of \(model.rooms.count) areas"
   }
 
   private var filterMenu: some View {
     Menu {
       if model.rooms.count > 1 {
-        Section("Rooms") {
+        Section("Areas") {
           Button { model.showOnly(nil) } label: {
-            Label("All rooms", systemImage: model.visibleRooms.count == model.rooms.count ? "checkmark" : "square.grid.2x2")
+            Label("All areas", systemImage: model.visibleRooms.count == model.rooms.count ? "checkmark" : "square.grid.2x2")
           }
           ForEach(model.rooms) { room in
             Toggle(isOn: Binding(get: { model.visibleRooms.contains(room.id) }, set: { model.setRoomVisible(room.id, $0) })) {
@@ -769,7 +769,7 @@ struct PreviewScreen: View {
     switch model.style {
     case .coverage:
       LegendView(items: [(Color(red: 1, green: 0.23, blue: 0.19), "Needs photos"), (Color(red: 1, green: 0.8, blue: 0), "Almost"),
-                         (Color(red: 0.2, green: 0.78, blue: 0.35), "Done"), (Color(white: 0.6), "Outside room")])
+                         (Color(red: 0.2, green: 0.78, blue: 0.35), "Done"), (Color(white: 0.6), "Outside area")])
     case .sessions:
       LegendView(items: model.sessions.filter { model.isSessionVisible($0.index) }.map { (Color(uiColor: $0.hue), $0.title) })
     default:

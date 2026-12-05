@@ -45,8 +45,8 @@ struct HouseScreen: View {
       ToolbarItem(placement: .topBarTrailing) {
         if let house {
           Menu {
-            Button("Share whole house", systemImage: "square.and.arrow.up") { share(house.url, name: house.name) }
-            NavigationLink("Preview house in 3D") { HousePreviews.house(house) }
+            Button("Share whole site", systemImage: "square.and.arrow.up") { share(house.url, name: house.name) }
+            NavigationLink("Preview site in 3D") { HousePreviews.house(house) }
           } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Site options")
         }
       }
@@ -66,8 +66,8 @@ struct HouseScreen: View {
     } message: {
       Text(error ?? "")
     }
-    .confirmationDialog("Move room to Recently Deleted?", isPresented: Binding(get: { deletingRoom != nil }, set: { if !$0 { deletingRoom = nil } }), titleVisibility: .visible) {
-      Button("Delete room", role: .destructive) {
+    .confirmationDialog("Move area to Recently Deleted?", isPresented: Binding(get: { deletingRoom != nil }, set: { if !$0 { deletingRoom = nil } }), titleVisibility: .visible) {
+      Button("Delete area", role: .destructive) {
         if let room = deletingRoom {
           do { try HouseProject.moveRoomToTrash(houseID: houseID, roomID: room.id) }
           catch { self.error = error.localizedDescription }
@@ -76,7 +76,7 @@ struct HouseScreen: View {
         deletingRoom = nil
       }
     } message: {
-      Text("You can restore this room and its scans from Recently Deleted. Nothing is erased yet.")
+      Text("You can restore this area and its scans from Recently Deleted. Nothing is erased yet.")
     }
     .confirmationDialog("Delete this session?", isPresented: Binding(get: { deletingSession != nil }, set: { if !$0 { deletingSession = nil } }), titleVisibility: .visible) {
       Button("Delete session", role: .destructive) {
@@ -84,19 +84,19 @@ struct HouseScreen: View {
         deletingSession = nil
       }
     } message: {
-      Text("Its rooms go back to their previous scans (rooms with no other scan disappear). Photos, meshes and depth of this session are deleted.")
+      Text("Its areas go back to their previous scans (areas with no other scan disappear). Photos, meshes and depth of this session are deleted.")
     }
-    .alert("Rename room", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-      TextField("Room name", text: $newRoomName)
+    .alert("Rename area", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+      TextField("Area name", text: $newRoomName)
       Button("Save") { if let room = renaming { perform { try HouseProject.renameRoom(houseID: houseID, roomID: room.id, name: newRoomName) } }; renaming = nil }
       Button("Cancel", role: .cancel) { renaming = nil }
     }
-    .confirmationDialog("Permanently delete this room?", isPresented: Binding(get: { permanentRoomID != nil }, set: { if !$0 { permanentRoomID = nil } }), titleVisibility: .visible) {
+    .confirmationDialog("Permanently delete this area?", isPresented: Binding(get: { permanentRoomID != nil }, set: { if !$0 { permanentRoomID = nil } }), titleVisibility: .visible) {
       Button("Delete permanently", role: .destructive) {
         if let id = permanentRoomID { perform { try HouseProject.permanentlyDeleteRoom(houseID: houseID, roomID: id) } }
         permanentRoomID = nil
       }
-    } message: { Text("This cannot be undone. Shared recordings needed by other rooms are kept.") }
+    } message: { Text("This cannot be undone. Shared recordings needed by other areas are kept.") }
     .sheet(item: $sharing) { url in ShareSheet(items: [url]) }
   }
 
@@ -107,7 +107,7 @@ struct HouseScreen: View {
       LazyVStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: 8) {
           Text(house.name).font(.largeTitle.weight(.bold)).tracking(-1)
-          Text("\(house.rooms.count) room\(house.rooms.count == 1 ? "" : "s")")
+          Text("\(house.rooms.count) area\(house.rooms.count == 1 ? "" : "s")")
             .font(.title3).foregroundStyle(Fieldwork.secondary)
         }.padding(.top, 12).padding(.bottom, 28)
         FieldworkRule()
@@ -116,8 +116,8 @@ struct HouseScreen: View {
         if house.rooms.isEmpty {
           VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "viewfinder").font(.system(size: 42, weight: .ultraLight)).foregroundStyle(Fieldwork.orange)
-            Text("Every room starts here.").font(.title2.bold())
-            Text("Scan a room to save its shape, details and photos. Add the rest of the site whenever you're ready.")
+            Text("Every area starts here.").font(.title2.bold())
+            Text("Scan an area to save its shape, details and photos. Add the rest of the site whenever you're ready.")
               .foregroundStyle(Fieldwork.secondary)
           }.padding(.vertical, 40)
         }
@@ -129,7 +129,7 @@ struct HouseScreen: View {
           }.buttonStyle(.plain)
           .contextMenu {
             Button("Rename", systemImage: "pencil") { newRoomName = room.name; renaming = room }
-            Button("Delete room", systemImage: "trash", role: .destructive) { deletingRoom = room }
+            Button("Delete area", systemImage: "trash", role: .destructive) { deletingRoom = room }
           }
           FieldworkRule()
         }
@@ -166,7 +166,7 @@ struct HouseScreen: View {
     }
     .safeAreaInset(edge: .bottom) {
       Button { onCapture(house.id, nil, nil, nil) } label: {
-        Label("Scan a room", systemImage: "viewfinder")
+        Label("Scan an area", systemImage: "viewfinder")
       }.buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
         .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 10).background(Fieldwork.paper)
     }
@@ -216,8 +216,8 @@ struct HouseScreen: View {
         Spacer()
         AlignmentBadge(alignment: s.alignment)
       }
-      let names = s.rooms.compactMap { i in manifests[s.id]?.rooms.first { $0.index == i }?.name ?? "Room \(i + 1)" }
-      Text("\(names.isEmpty ? "no rooms" : names.joined(separator: ", "))\(s.endedAt == nil ? " · incomplete" : "")")
+      let names = s.rooms.compactMap { i in manifests[s.id]?.rooms.first { $0.index == i }?.name ?? "Area \(i + 1)" }
+      Text("\(names.isEmpty ? "no areas" : names.joined(separator: ", "))\(s.endedAt == nil ? " · incomplete" : "")")
         .font(.footnote)
         .foregroundStyle(s.endedAt == nil ? .orange : .secondary)
       HStack {

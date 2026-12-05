@@ -53,9 +53,9 @@ struct HomeView: View {
           FieldworkRule()
           if houses.isEmpty {
             VStack(alignment: .leading, spacing: 18) {
-              Image(systemName: "house.lodge").font(.system(size: 64, weight: .ultraLight)).foregroundStyle(Fieldwork.orange)
+              Image(systemName: "building.2").font(.system(size: 64, weight: .ultraLight)).foregroundStyle(Fieldwork.orange)
               Text("Start with a space you know.").font(.title2.bold())
-              Text("Create a site, then scan your first room. Your scans and photos stay saved on this iPhone.")
+              Text("Create a site, then scan your first area. Your scans and photos stay saved on this iPhone.")
                 .foregroundStyle(Fieldwork.secondary)
             }.padding(.vertical, 40)
           }
@@ -79,7 +79,7 @@ struct HomeView: View {
             FieldworkRule()
           }
           if !CaptureController.isSupported {
-            Text("Scanning requires an iPhone or iPad with LiDAR. Import an extracted room folder to view and share scans on this device.")
+            Text("Scanning requires an iPhone or iPad with LiDAR. Import an extracted area folder to view and share scans on this device.")
               .font(.footnote).foregroundStyle(Fieldwork.secondary).padding(.vertical, 24)
           }
         }.padding(.horizontal, 24).padding(.bottom, 24)
@@ -89,7 +89,7 @@ struct HomeView: View {
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           Button { importing = true } label: { Image(systemName: "square.and.arrow.down").frame(width: 44, height: 44) }
-            .accessibilityLabel("Import room folder").disabled(working)
+            .accessibilityLabel("Import area folder").disabled(working)
         }
         ToolbarItem(placement: .topBarTrailing) {
           NavigationLink { AppHelpScreen() } label: { Image(systemName: "questionmark.circle").frame(width: 44, height: 44) }.accessibilityLabel("Help and privacy")
@@ -176,7 +176,7 @@ struct HomeView: View {
       defer { working = false }
       do {
         var house = try HouseProject.create(name: name.isEmpty ? "Site" : name)
-        _ = house.addZone(named: "Area 1")
+        _ = house.addZone(named: "Zone 1")
         try house.save()
         reload()
         // open the site screen only: scanning starts from "Scan a room" when you're ready
@@ -229,8 +229,8 @@ private struct HouseRow: View {
 
   private var summary: String {
     let rooms = house.rooms.count, sessions = house.sessions.count
-    var s = "\(rooms) room\(rooms == 1 ? "" : "s") · \(sessions) session\(sessions == 1 ? "" : "s")"
-    if house.zones.count > 1 { s += " · \(house.zones.count) areas" }
+    var s = "\(rooms) area\(rooms == 1 ? "" : "s") · \(sessions) session\(sessions == 1 ? "" : "s")"
+    if house.zones.count > 1 { s += " · \(house.zones.count) zones" }
     if let last = house.sessions.map(\.startedAt).max() { s += " · last \(last.formatted(date: .abbreviated, time: .shortened))" }
     return s
   }
