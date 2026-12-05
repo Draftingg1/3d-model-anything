@@ -137,6 +137,13 @@ struct CaptureScreen: View {
               .font(.subheadline.weight(.semibold).monospacedDigit())
               .lineLimit(1)
             if scanning {
+              TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                Label(Self.clock(controller.scanSeconds(at: ctx.date)), systemImage: "timer")
+                  .font(.caption.weight(.bold).monospacedDigit())
+              }
+              .accessibilityLabel("Scanning time")
+            }
+            if scanning {
               // memory used: iOS closes the app near 100 %; amber from 75 %, red from 85 %, room saves itself at 90 %
               Label("\(controller.memoryPercent)%", systemImage: "memorychip")
                 .font(.caption.weight(.bold).monospacedDigit())
@@ -425,6 +432,11 @@ struct CaptureScreen: View {
     .sheet(isPresented: $checkingSave) { saveCheck }
   }
 
+  static func clock(_ t: TimeInterval) -> String {
+    let s = Int(t)
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+  }
+
   private func saveArea() {
     let left = OpeningChecklist.remaining(house: controller.house, current: controller.bundle)
     if left.isEmpty { controller.finishRoom() } else { unmeasured = left }
@@ -441,6 +453,7 @@ struct CaptureScreen: View {
           Text("\(controller.stats.percent)%").font(.system(size: 44, weight: .bold).monospacedDigit())
           Text("photographed well").font(.headline).foregroundStyle(.secondary)
         }
+        Label("Scanned for " + Self.clock(controller.scanSeconds(at: Date())), systemImage: "timer").font(.subheadline.weight(.semibold))
         CoverageMap(coverage: controller.coverage, camera: nil, photos: controller.photoPositions,
                     redSpots: [], cells: cells)
           .frame(height: 300).frame(maxWidth: .infinity)

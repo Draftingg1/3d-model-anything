@@ -198,6 +198,15 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   private var photosInFlight = 0
   private var nextPhotoID = 0
   private var roomStartedAt: Date?
+  /// scan timer: time spent paused in this area, and since when it's paused now
+  private var pausedTotal: TimeInterval = 0
+  private var pausedSince: Date?
+
+  /// seconds spent scanning this area (pauses left out), for the timer in the top pill
+  func scanSeconds(at now: Date) -> TimeInterval {
+    guard let start = roomStartedAt else { return 0 }
+    return max(0, now.timeIntervalSince(start) - pausedTotal - (pausedSince.map { now.timeIntervalSince($0) } ?? 0))
+  }
   private var roomPhotoCount = 0
   private var diagnostics = Diagnostics()
   private var lastDiagnosticSample: CFTimeInterval = 0
@@ -708,6 +717,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     paused = false
     scanView.feed.isOn = false
     roomStartedAt = Date()
+    pausedTotal = 0
+    pausedSince = nil
     lastCoverageProgress = Date()
     lastProgressPercent = 0
     roomPhotoCount = 0
@@ -798,6 +809,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   func pause() {
     guard phase == .scanning, !paused else { return }
     paused = true
+    pausedSince = Date()
     candidate = nil
     scanView.feed.isOn = false
     diagnostics.log("pause", since: startedAt)
@@ -808,6 +820,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     do { try CaptureReadiness.requireStorage(at: bundle.url) }
     catch { lastWarning = error.localizedDescription; return }
     paused = false
+    if let p = pausedSince { pausedTotal += Date().timeIntervalSince(p) }
+    pausedSince = nil
     previousPose = nil // no blur estimate across the gap
     scanView.feed.isOn = captureReady
     if captureReady { scanView.refeedEngine(from: arSession) } // the mesh kept growing while paused

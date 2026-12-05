@@ -161,6 +161,8 @@ struct EquipmentItem: Codable, Identifiable, Equatable {
   /// site/photos/<name>.jpg
   var photos: [String] = []
   var createdAt: Date = Date()
+  /// site/equipment/<id>/model.usdz: close-up Object Capture model of this item (EquipmentCapture.swift)
+  var model3D: String? = nil
 
   func value(_ key: String) -> String { (values[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -388,7 +390,7 @@ enum SiteIO {
 
   /// only our own relative paths: site files can come from imported folders
   static func isSafe(_ path: String) -> Bool {
-    (path.hasPrefix("photos/") || path.hasPrefix("videos/")) && !path.contains("..") && !path.contains("\\")
+    (path.hasPrefix("photos/") || path.hasPrefix("videos/") || path.hasPrefix("equipment/")) && !path.contains("..") && !path.contains("\\")
   }
 
   static func newID() -> String {
@@ -433,6 +435,7 @@ final class SiteStore: ObservableObject {
 
   func delete(_ item: EquipmentItem) {
     for p in item.photos where SiteIO.isSafe(p) { try? FileManager.default.removeItem(at: folder.appendingPathComponent(p)) }
+    try? FileManager.default.removeItem(at: EquipmentModels.folder(site: folder, itemID: item.id))
     site.items.removeAll { $0.id == item.id }
     save()
   }
@@ -1103,6 +1106,8 @@ struct ItemEditor: View {
           }
         }
 
+        EquipmentModelSection(store: store, item: $item)
+
         Section("Photos") {
           if !item.photos.isEmpty {
             ScrollView(.horizontal) {
@@ -1126,7 +1131,10 @@ struct ItemEditor: View {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
           Button("Save") {
-            store.upsert(item)
+            var c = item
+            // the 3D model may have finished building while this editor was open
+            if let cur = store.site.items.first(where: { $0.id == item.id }) { c.model3D = cur.model3D }
+            store.upsert(c)
             dismiss()
           }
         }
