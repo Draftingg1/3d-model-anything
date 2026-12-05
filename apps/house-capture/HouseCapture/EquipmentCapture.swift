@@ -21,6 +21,17 @@ enum EquipmentModels {
     return Double(bytes) / 1_048_576
   }
 
+  /// a model.usdz on disk that the register doesn't know about yet (e.g. a build that finished while the
+  /// app was stuck or closed) is attached to its item
+  @MainActor static func adoptBuiltModels(_ store: SiteStore) {
+    var changed = false
+    for (i, it) in store.site.items.enumerated() where it.model3D == nil && !EquipmentModelBuilder.shared.isBuilding(it.id) {
+      let u = folder(site: store.folder, itemID: it.id).appendingPathComponent("model.usdz")
+      if FileManager.default.fileExists(atPath: u.path) { store.site.items[i].model3D = modelPath(it.id); changed = true }
+    }
+    if changed { store.save() }
+  }
+
   static func deletePhotos(site: URL, itemID: String) {
     let f = folder(site: site, itemID: itemID)
     try? FileManager.default.removeItem(at: f.appendingPathComponent("images"))
@@ -53,14 +64,15 @@ final class EquipmentModelBuilder: ObservableObject {
         let session = try PhotogrammetrySession(input: images, configuration: config)
         try? FileManager.default.removeItem(at: output)
         try session.process(requests: [.modelFile(url: output, detail: .reduced)])
-        for try await out in session.outputs {
+        // the outputs stream stays open after the work is done: stop at processingComplete
+        outputs: for try await out in session.outputs {
           switch out {
           case .requestProgress(_, let f):
             self?.progress[id] = f
           case .requestError(_, let e):
             self?.errors[id] = e.localizedDescription
-          case .processingComplete:
-            break
+          case .processingComplete, .processingCancelled:
+            break outputs
           default:
             break
           }
@@ -244,6 +256,7 @@ struct EquipmentModelSection: View {
            ? "Close-up photo scan of just this item: flanges, bolts and nameplate show properly. About 3–5 min walking round it twice, then 2–5 min for the phone to build it."
            : "This phone can't do Object Capture (needs an iPhone with LiDAR).")
     }
+    .onAppear { EquipmentModels.adoptBuiltModels(store) }
     .fullScreenCover(isPresented: $capturing) {
       EquipmentCaptureScreen(folder: EquipmentModels.folder(site: store.folder, itemID: item.id), title: item.tag) { ok in
         capturing = false
@@ -325,7 +338,7 @@ struct ScanObjectScreen: View {
       .navigationTitle("Scan object")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-      .onAppear { lastCrash = CaptureBreadcrumb.last; CaptureBreadcrumb.clear() }
+      .onAppear { lastCrash = CaptureBreadcrumb.last; CaptureBreadcrumb.clear(); EquipmentModels.adoptBuiltModels(store) }
       .fullScreenCover(item: $target) { item in
         EquipmentCaptureScreen(folder: EquipmentModels.folder(site: store.folder, itemID: item.id), title: item.tag) { ok in
           target = nil
