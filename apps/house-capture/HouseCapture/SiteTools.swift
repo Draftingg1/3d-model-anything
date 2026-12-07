@@ -245,6 +245,8 @@ struct SiteFile: Codable {
   var tapeReadings: [String: String]? = nil
   /// names from the walk video that were waved off in "Heard in the walk video" (OfficeExport.swift)
   var heardDismissed: [String]? = nil
+  /// scanned paper sketches from site (SiteSketches.swift)
+  var sketches: [SiteSketch]? = nil
 }
 
 // MARK: - Openings to measure (said in the walk-around video)
@@ -886,6 +888,7 @@ struct SiteHubScreen: View {
   @State private var officeName = OfficeFolder.name
   @State private var officeDone: OfficeSender.Result?
   @ObservedObject private var queue = OfficeQueue.shared
+  @State private var pickingJob = false
 
   init(house: HouseProject, part: SiteHubPart = .all) {
     self.house = house
@@ -977,6 +980,7 @@ struct SiteHubScreen: View {
       }
 
       if shows(.measure) {
+      SketchesSection(store: store)
       if !mentions.isEmpty {
         Section {
           ForEach(mentions) { m in
@@ -1036,19 +1040,28 @@ struct SiteHubScreen: View {
           Label {
             VStack(alignment: .leading, spacing: 2) {
               Text("Send to office").font(.headline)
-              Text(store.site.jobNumber.isEmpty ? "Fill in the job number above first" : "Register, BoQ, photos, scans and Job Manager file into the job's 07 SITE folder")
+              Text(store.site.jobNumber.isEmpty ? "Pick the job below first" : "Register, BoQ, photos, sketches, scans and Job Manager file into the job's 07 SITE folder")
                 .font(.caption).foregroundStyle(Fieldwork.secondary)
             }
           } icon: { Image(systemName: "paperplane.fill") }
         }.disabled(store.site.jobNumber.trimmingCharacters(in: .whitespaces).isEmpty)
         officeStatus
+        Button { if OfficeFolder.isSet { pickingJob = true } else { pickingOffice = true } } label: {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(store.site.jobNumber.isEmpty ? "Pick the job on OneDrive" : "Job: " + store.site.jobNumber + (store.site.siteName.isEmpty ? "" : " – " + store.site.siteName))
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.ink).lineLimit(1)
+              Text("Choose an existing job folder, or make a new one (2027 folders)").font(.caption).foregroundStyle(Fieldwork.secondary)
+            }
+          } icon: { Image(systemName: "folder.badge.gearshape") }
+        }
         HStack {
           Label("Office folder: " + officeName, systemImage: "folder").font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(1)
           Spacer()
           Button(OfficeFolder.isSet ? "Change" : "Pick") { pickingOffice = true }.font(.footnote.weight(.semibold))
         }
       } header: { Text("Office") } footer: {
-        Text("Pick the OneDrive folder that holds the job folders once (e.g. PROJECTS 2027). The app finds the folder starting with the job number and fills 07 SITE, 02 PHOTOS, 04 SCANS and 01 SITE PACK. It never overwrites a file. No signal? Tap Send anyway: it waits and goes on its own when the phone is back in signal and the app is open.")
+        Text("Pick the OneDrive folder that holds the job folders once (e.g. PROJECTS 2027). The app finds the folder starting with the job number and fills 07 SITE, 02 PHOTOS, 04 SCANS and 01 SITE PACK. It never overwrites a file. Register, photos and sketches go on any signal; the big scan zip waits for WiFi. No signal? Tap Send anyway: it all goes on its own later while the app is open.")
       }
       Section {
         Button { exportPDF() } label: { Label("Export PDF register", systemImage: "doc.richtext") }
@@ -1093,6 +1106,7 @@ struct SiteHubScreen: View {
     }
     .sheet(item: $editing) { item in ItemEditor(store: store, item: item) }
     .sheet(item: $share) { s in ShareSheet(items: [s.url]) }
+    .sheet(isPresented: $pickingJob) { OfficeJobPicker(store: store, houseName: house.name) }
     .fileImporter(isPresented: $pickingOffice, allowedContentTypes: [.folder]) { r in
       switch r {
       case .success(let url):
@@ -1279,9 +1293,11 @@ struct SiteHubScreen: View {
       }
     } else if let e = queue.entry(house.id) {
       VStack(alignment: .leading, spacing: 6) {
-        Label("Waiting to send · since " + e.queuedAt.formatted(date: .omitted, time: .shortened), systemImage: "clock.arrow.circlepath")
+        Label(e.onlyScans ? "Scan zip waits for WiFi" : "Waiting to send · since " + e.queuedAt.formatted(date: .omitted, time: .shortened),
+              systemImage: e.onlyScans ? "wifi" : "clock.arrow.circlepath")
           .font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.amber)
-        Text(queue.online ? "Goes on its own while the app is open. " + (e.lastError.map { "Last try: " + $0 } ?? "")
+        Text(e.onlyScans ? "Register, photos and sketches went already. The scans (big file) go on their own on WiFi while the app is open."
+             : queue.online ? "Goes on its own while the app is open. " + (e.lastError.map { "Last try: " + $0 } ?? "")
                           : "No signal. It goes on its own when the phone is back in signal and the app is open.")
           .font(.caption).foregroundStyle(Fieldwork.secondary).lineLimit(3)
         HStack(spacing: 16) {

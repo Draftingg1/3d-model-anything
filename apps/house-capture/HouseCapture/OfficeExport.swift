@@ -61,9 +61,7 @@ enum OfficeSender {
     }) {
       return (root.appendingPathComponent(hit, isDirectory: true), false)
     }
-    let name = clean(siteName).isEmpty ? j : j + " - " + clean(siteName).uppercased()
-    let url = root.appendingPathComponent(name, isDirectory: true)
-    try fm.createDirectory(at: url, withIntermediateDirectories: true)
+    let url = try OfficeJobs.create(root: root, job: j, name: siteName)
     return (url, true)
   }
 
@@ -81,7 +79,15 @@ enum OfficeSender {
   }
 
   /// 07 SITE: register PDF, BoQ; 07 SITE\01 SITE PACK: Job Manager import; 02 PHOTOS: site photos; 04 SCANS: whole site zip
-  static func send(house: HouseProject, site: SiteFile, levels: [SiteLevel], root: URL) throws -> Result {
+  /// what goes: the small files (register, BoQ, Job Manager file, photos, sketches) and/or the big scan zip
+  struct Parts: OptionSet, Codable {
+    let rawValue: Int
+    static let small = Parts(rawValue: 1)
+    static let scans = Parts(rawValue: 2)
+    static let all: Parts = [.small, .scans]
+  }
+
+  static func send(house: HouseProject, site: SiteFile, levels: [SiteLevel], root: URL, parts: Parts = .all) throws -> Result {
     let job = clean(site.jobNumber).uppercased()
     guard !job.isEmpty else { throw SiteError("Fill in the job number (Report tab) first: the app finds the job folder by it.") }
     let access = root.startAccessingSecurityScopedResource()
@@ -92,12 +98,14 @@ enum OfficeSender {
     let packDir = siteDir.appendingPathComponent("01 SITE PACK", isDirectory: true)
     let photoDir = siteDir.appendingPathComponent("02 PHOTOS", isDirectory: true)
     let scanDir = siteDir.appendingPathComponent("04 SCANS", isDirectory: true)
-    for d in [siteDir, packDir, photoDir, scanDir] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+    let sketchDir = siteDir.appendingPathComponent("05 SKETCHES", isDirectory: true)
+    for d in [siteDir, packDir, photoDir, scanDir, sketchDir] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
 
     let stamp = Date().formatted(.iso8601.year().month().day())
     var written: [String] = [], skipped: [String] = []
     if created { written.append("New job folder \(jobURL.lastPathComponent)") }
 
+    if parts.contains(.small) {
     // register PDF
     if let pdf = SiteReport.pdf(site: site, levels: levels, folder: SiteIO.folder(house.url)) {
       let w = try put(pdf, in: siteDir, as: "\(job) - SITE REGISTER \(stamp).pdf")
@@ -127,12 +135,27 @@ enum OfficeSender {
     }
     written.append("07 SITE\\02 PHOTOS: \(copied) new photo\(copied == 1 ? "" : "s")")
 
+    // site sketches: "J2701 - Pump room plan.pdf"; one that's already there (same name) is left alone
+    var sk = 0
+    for k in site.sketches ?? [] where SiteIO.isSafeSketch(k.file) {
+      let src = SiteIO.folder(house.url).appendingPathComponent(k.file)
+      guard fm.fileExists(atPath: src.path) else { continue }
+      let dest = sketchDir.appendingPathComponent("\(job) - \(clean(k.title)).pdf")
+      if !fm.fileExists(atPath: dest.path) { try fm.copyItem(at: src, to: dest); sk += 1 }
+    }
+    if !(site.sketches ?? []).isEmpty { written.append("07 SITE\\05 SKETCHES: \(sk) new sketch\(sk == 1 ? "" : "es")") }
+    }
+
+    if parts.contains(.scans) {
     // whole site (scans, register, videos) as one zip
     let zip = try FolderZipper.zip(house.url, name: "\(job) site backup \(stamp)")
     let wZip = try put(zip, in: scanDir, as: zip.lastPathComponent)
     written.append("07 SITE\\04 SCANS\\" + wZip)
     FolderZipper.removeArchive(zip)
     SiteBackup.markDone(house)
+    } else {
+      written.append("07 SITE\\04 SCANS: the scan zip waits for WiFi")
+    }
 
     return Result(jobFolder: jobURL.lastPathComponent, written: written, skipped: skipped)
   }
@@ -305,6 +328,10 @@ final class OfficeQueue: ObservableObject {
     var tries: Int = 0
     var lastTry: Date?
     var lastError: String?
+    /// OfficeSender.Parts still to send (nil = everything, from build 30)
+    var parts: Int? = nil
+    var want: OfficeSender.Parts { OfficeSender.Parts(rawValue: parts ?? 3) }
+    var onlyScans: Bool { want == .scans }
   }
 
   @Published private(set) var entries: [Entry] = []
@@ -312,6 +339,8 @@ final class OfficeQueue: ObservableObject {
   /// house id → when it last reached the office folder
   @Published private(set) var sent: [String: Date] = [:]
   @Published private(set) var online = true
+  /// WiFi (or any connection that isn't mobile data): the scan zip only goes then
+  @Published private(set) var wifi = true
   /// short message after a queued site was sent on its own
   @Published var lastNews: String?
 
@@ -330,10 +359,13 @@ final class OfficeQueue: ObservableObject {
     started = true
     monitor.pathUpdateHandler = { path in
       let ok = path.status == .satisfied
+      let wf = ok && !path.isExpensive && !path.isConstrained && !path.usesInterfaceType(.cellular)
       Task { @MainActor in
-        let was = OfficeQueue.shared.online
-        OfficeQueue.shared.online = ok
-        if ok && !was { OfficeQueue.shared.retryAll(force: true) }
+        let q = OfficeQueue.shared
+        let was = q.online, wasWifi = q.wifi
+        q.online = ok
+        q.wifi = wf
+        if (ok && !was) || (wf && !wasWifi) { q.retryAll(force: true) }
       }
     }
     monitor.start(queue: DispatchQueue(label: "office-queue-network"))
@@ -345,10 +377,10 @@ final class OfficeQueue: ObservableObject {
 
   func entry(_ house: String) -> Entry? { entries.first { $0.house == house } }
 
-  func enqueue(_ house: HouseProject, error: String?) {
+  func enqueue(_ house: HouseProject, error: String?, parts: OfficeSender.Parts = .all, countTry: Bool = true) {
     var e = entry(house.id) ?? Entry(house: house.id, name: house.name, queuedAt: Date())
-    e.tries += 1
-    e.lastTry = Date()
+    e.parts = parts.rawValue
+    if countTry { e.tries += 1; e.lastTry = Date() }
     e.lastError = error
     entries.removeAll { $0.house == house.id }
     entries.append(e)
@@ -371,14 +403,15 @@ final class OfficeQueue: ObservableObject {
     guard sending == nil, online, OfficeFolder.isSet else { return }
     // don't hammer a folder that keeps failing: wait longer after each try (30 s, 60 s … max 10 min)
     guard let next = entries.first(where: { e in
+      if e.onlyScans && !wifi { return false } // the scan zip waits for WiFi
       guard !force, let last = e.lastTry else { return true }
       return Date().timeIntervalSince(last) > min(600, Double(e.tries) * 30)
     }) else { return }
-    sendNow(next.house)
+    sendNow(next.house, want: next.want)
   }
 
   /// sends one site now; queues it again if it fails
-  func sendNow(_ id: String, done: ((Result<OfficeSender.Result, Error>) -> Void)? = nil) {
+  func sendNow(_ id: String, want: OfficeSender.Parts = .all, done: ((Result<OfficeSender.Result, Error>) -> Void)? = nil) {
     guard sending == nil else {
       done?(.failure(SiteError("Another site is being sent right now. Try again in a minute.")))
       return
@@ -390,21 +423,34 @@ final class OfficeQueue: ObservableObject {
       done?(.failure(SiteError("Pick the office folder first (Report tab).")))
       return
     }
+    // the scan zip only on WiFi; the small files on any connection
+    let now = wifi ? want : want.subtracting(.scans)
+    let later = want.subtracting(now)
+    if now.isEmpty {
+      enqueue(house, error: nil, parts: later, countTry: false)
+      done?(.success(OfficeSender.Result(jobFolder: "", written: ["The scan zip waits for WiFi"], skipped: [])))
+      return
+    }
     sending = id
     Task {
       let r = await Task.detached(priority: .utility) { () -> Result<OfficeSender.Result, Error> in
         let site = SiteIO.load(house.url)
         let levels = SiteLevels.all(house)
-        return Result { try OfficeSender.send(house: house, site: site, levels: levels, root: root) }
+        return Result { try OfficeSender.send(house: house, site: site, levels: levels, root: root, parts: now) }
       }.value
       sending = nil
       switch r {
       case .success(let res):
         let wasQueued = entry(id) != nil
-        markSent(id)
+        if later.isEmpty {
+          markSent(id)
+        } else {
+          sent[id] = Date()
+          enqueue(house, error: nil, parts: later, countTry: false)
+        }
         if wasQueued && done == nil { lastNews = "\(house.name) was sent to \(res.jobFolder)." }
       case .failure(let e):
-        enqueue(house, error: e.localizedDescription)
+        enqueue(house, error: e.localizedDescription, parts: want)
       }
       done?(r)
       if case .success = r { retryAll(force: true) }
@@ -414,5 +460,193 @@ final class OfficeQueue: ObservableObject {
   private func save() {
     if let d = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(d, forKey: key) }
     if let d = try? JSONEncoder().encode(sent) { UserDefaults.standard.set(d, forKey: sentKey) }
+  }
+}
+
+
+// MARK: - Jobs on OneDrive (the office jobs folder): pick one, or make a new one (2027 layout)
+
+enum OfficeJobs {
+  struct Folder: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    /// "J2701"
+    let job: String
+    /// "MAP – PABALLONG" (after the job number)
+    let title: String
+    let modified: Date?
+    let hasSite: Bool
+  }
+
+  /// the 2027 layout (claude/job-folder-layout-2027.md) + 07 SITE\04 SCANS and 05 SKETCHES for Clarity Site
+  static let layout = [
+    "00 ADMIN",
+    "01 QUOTES/01 FROM SUPPLIERS", "01 QUOTES/02 TO CLIENT",
+    "02 DATA SHEETS/01 VALVES", "02 DATA SHEETS/02 PUMPS", "02 DATA SHEETS/03 INSTRUMENTS", "02 DATA SHEETS/04 CHLORINE & DOSING", "02 DATA SHEETS/05 ELECTRICAL & PANELS", "02 DATA SHEETS/06 OTHER",
+    "03 DRAWINGS/01 GA", "03 DRAWINGS/02 PIPE MANUFACTURING", "03 DRAWINGS/03 SHEET METAL/DXF", "03 DRAWINGS/04 JOINT SETS",
+    "04 MODEL/INVENTOR", "04 MODEL/STEP",
+    "05 ISSUED/CURRENT/01 GA", "05 ISSUED/CURRENT/02 MANUFACTURING", "05 ISSUED/CURRENT/03 JOINT SETS", "05 ISSUED/SUPERSEDED",
+    "06 LISTS",
+    "07 SITE/01 SITE PACK", "07 SITE/02 PHOTOS", "07 SITE/03 AS-BUILT MARK-UPS", "07 SITE/04 SCANS", "07 SITE/05 SKETCHES",
+    "99 ARCHIVE",
+  ]
+
+  static func jobNumber(_ folderName: String) -> String? {
+    guard let r = folderName.range(of: "^[Jj]\\d{3,5}", options: .regularExpression) else { return nil }
+    return folderName[r].uppercased()
+  }
+
+  /// job folders in the picked office folder, newest job number first
+  static func list(root: URL) -> [Folder] {
+    let access = root.startAccessingSecurityScopedResource()
+    defer { if access { root.stopAccessingSecurityScopedResource() } }
+    let fm = FileManager.default
+    let urls = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+    var out: [Folder] = []
+    for u in urls {
+      guard (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+      let name = u.lastPathComponent
+      guard let job = jobNumber(name) else { continue }
+      var title = String(name.dropFirst(job.count)).trimmingCharacters(in: .whitespaces)
+      if title.hasPrefix("-") || title.hasPrefix("_") { title = String(title.dropFirst()).trimmingCharacters(in: .whitespaces) }
+      let mod = try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+      let hasSite = ((try? fm.contentsOfDirectory(atPath: u.path)) ?? []).contains { $0.uppercased().hasPrefix("07") }
+      out.append(Folder(name: name, job: job, title: title, modified: mod, hasSite: hasSite))
+    }
+    return out.sorted { $0.job.localizedStandardCompare($1.job) == .orderedDescending }
+  }
+
+  /// next free number for this year: J27xx in 2027 (based on the folders that are there)
+  static func nextNumber(_ list: [Folder], year: Int = Calendar.current.component(.year, from: Date())) -> String {
+    let yy = String(format: "%02d", year % 100)
+    let used = list.compactMap { f -> Int? in
+      let d = f.job.dropFirst()
+      guard d.hasPrefix(yy), let n = Int(d.dropFirst(2)) else { return nil }
+      return n
+    }
+    return "J" + yy + String(format: "%02d", (used.max() ?? 0) + 1)
+  }
+
+  /// "J2701 - PROJECT NAME" with every 2027 sub-folder; an existing folder is reused, nothing is overwritten
+  @discardableResult
+  static func create(root: URL, job: String, name: String) throws -> URL {
+    let access = root.startAccessingSecurityScopedResource()
+    defer { if access { root.stopAccessingSecurityScopedResource() } }
+    let j = OfficeSender.clean(job).uppercased()
+    guard jobNumber(j) != nil else { throw SiteError("The job number should look like J2701.") }
+    let n = OfficeSender.clean(name).uppercased()
+    let folder = root.appendingPathComponent(n.isEmpty ? j : "\(j) - \(n)", isDirectory: true)
+    let fm = FileManager.default
+    for d in layout {
+      try fm.createDirectory(at: folder.appendingPathComponent(d, isDirectory: true), withIntermediateDirectories: true)
+    }
+    let how = folder.appendingPathComponent("_HOW THIS FOLDER WORKS.txt")
+    if !fm.fileExists(atPath: how.path) {
+      let t = """
+      \(folder.lastPathComponent) – made by Clarity Site on \(Date().formatted(date: .abbreviated, time: .omitted))
+
+      2027 job folder layout:
+      00 ADMIN · 01 QUOTES (01 FROM SUPPLIERS, 02 TO CLIENT) · 02 DATA SHEETS · 03 DRAWINGS (01 GA, 02 PIPE MANUFACTURING, 03 SHEET METAL\\DXF, 04 JOINT SETS)
+      04 MODEL (INVENTOR, STEP) · 05 ISSUED (CURRENT, SUPERSEDED) · 06 LISTS
+      07 SITE: 01 SITE PACK, 02 PHOTOS, 03 AS-BUILT MARK-UPS, 04 SCANS (site zip from the phone), 05 SKETCHES (scanned site sketches)
+      99 ARCHIVE
+      """
+      try? t.write(to: how, atomically: true, encoding: .utf8)
+    }
+    return folder
+  }
+}
+
+/// pick an existing job folder on OneDrive, or make a new one
+struct OfficeJobPicker: View {
+  @ObservedObject var store: SiteStore
+  let houseName: String
+  @Environment(\.dismiss) private var dismiss
+  @State private var list: [OfficeJobs.Folder] = []
+  @State private var loading = true
+  @State private var query = ""
+  @State private var making = false
+  @State private var newJob = ""
+  @State private var newName = ""
+  @State private var error: String?
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if making {
+          Section {
+            TextField("Job number", text: $newJob).textInputAutocapitalization(.characters).font(.body.monospaced().weight(.bold))
+            TextField("Project name (e.g. MAP – Paballong)", text: $newName).textInputAutocapitalization(.characters)
+            Button { create() } label: { Label("Make the job folder", systemImage: "folder.badge.plus").font(.headline) }
+              .disabled(OfficeJobs.jobNumber(newJob.trimmingCharacters(in: .whitespaces)) == nil || newName.trimmingCharacters(in: .whitespaces).isEmpty)
+          } header: { Text("New job") } footer: {
+            Text("Makes \u{201C}\(newJob.uppercased()) - \(newName.uppercased())\u{201D} with the 2027 folders (00 ADMIN … 07 SITE with 04 SCANS and 05 SKETCHES). An existing folder is never changed.")
+          }
+        } else {
+          Section {
+            Button { newJob = OfficeJobs.nextNumber(list); newName = store.site.siteName.isEmpty ? houseName : store.site.siteName; making = true } label: {
+              Label("New job…", systemImage: "folder.badge.plus").font(.headline)
+            }
+          }
+        }
+        if let error { Section { Text(error).foregroundStyle(Fieldwork.red).font(.footnote) } }
+        Section {
+          if loading { HStack { ProgressView(); Text("Reading the office folder…").padding(.leading, 6) } }
+          else if shown.isEmpty { Text(list.isEmpty ? "No job folders (J####…) in \(OfficeFolder.name)." : "No match.").foregroundStyle(Fieldwork.secondary) }
+          ForEach(shown) { f in
+            Button { pick(f) } label: {
+              HStack(spacing: 10) {
+                Text(f.job).font(.subheadline.monospaced().weight(.bold)).foregroundStyle(Fieldwork.navy).frame(width: 64, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(f.title.isEmpty ? f.name : f.title).font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.ink).lineLimit(1)
+                  Text((f.hasSite ? "Has 07 SITE · " : "") + (f.modified.map { "changed " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""))
+                    .font(.caption).foregroundStyle(Fieldwork.secondary)
+                }
+                Spacer()
+                if store.site.jobNumber.uppercased() == f.job { Image(systemName: "checkmark.circle.fill").foregroundStyle(Fieldwork.green) }
+              }
+            }
+          }
+        } header: { Text("Jobs in \(OfficeFolder.name)") }
+      }
+      .searchable(text: $query, prompt: "Job number or name")
+      .clarityScreen()
+      .navigationTitle("Job on OneDrive")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+      .task { await load() }
+    }
+  }
+
+  private var shown: [OfficeJobs.Folder] {
+    let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+    return q.isEmpty ? list : list.filter { $0.name.lowercased().contains(q) }
+  }
+
+  private func load() async {
+    guard let root = OfficeFolder.resolve() else { error = "Pick the office folder first (Report tab)."; loading = false; return }
+    list = await Task.detached { OfficeJobs.list(root: root) }.value
+    loading = false
+  }
+
+  private func pick(_ f: OfficeJobs.Folder) {
+    store.site.jobNumber = f.job
+    if store.site.siteName.isEmpty && !f.title.isEmpty { store.site.siteName = f.title }
+    store.save()
+    dismiss()
+  }
+
+  private func create() {
+    guard let root = OfficeFolder.resolve() else { error = "Pick the office folder first (Report tab)."; return }
+    let job = newJob.trimmingCharacters(in: .whitespaces).uppercased()
+    if let clash = list.first(where: { $0.job == job }) { error = "\(job) is already used: \(clash.name). Pick it below, or use another number."; return }
+    do {
+      let url = try OfficeJobs.create(root: root, job: job, name: newName)
+      store.site.jobNumber = job
+      if store.site.siteName.isEmpty { store.site.siteName = newName.uppercased() }
+      store.save()
+      _ = url
+      dismiss()
+    } catch { self.error = error.localizedDescription }
   }
 }
