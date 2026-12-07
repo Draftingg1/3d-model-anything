@@ -814,9 +814,62 @@ struct SiteShare: Identifiable {
   let url: URL
 }
 
+/// which part of the site register a screen shows: the whole register, or one tab of the site screen
+enum SiteHubPart {
+  case all, equipment, measure, video, report
+  var title: String {
+    switch self {
+    case .all: return "Site register"
+    case .equipment: return "Equipment"
+    case .measure: return "Measure"
+    case .video: return "Video & plan"
+    case .report: return "Report"
+    }
+  }
+}
+
+/// small photo thumbnail for the equipment list, read and shrunk off the main thread
+enum ItemThumbLoader {
+  static func load(_ url: URL) -> UIImage? {
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 144,
+                kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
+    guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return nil }
+    return UIImage(cgImage: cg)
+  }
+}
+
+struct ItemThumb: View {
+  let url: URL?
+  let symbol: String
+  @State private var image: UIImage?
+  var body: some View {
+    ZStack {
+      if let image {
+        Image(uiImage: image).resizable().scaledToFill()
+      } else {
+        Fieldwork.rule.opacity(0.6)
+        Image(systemName: symbol).font(.title3).foregroundStyle(Fieldwork.secondary)
+      }
+    }
+    .frame(width: 48, height: 48)
+    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    .accessibilityHidden(true)
+    .task(id: url) {
+      guard let url else { image = nil; return }
+      image = await Task.detached(priority: .utility) { ItemThumbLoader.load(url) }.value
+    }
+  }
+}
+
 struct SiteHubScreen: View {
   let house: HouseProject
+  var part: SiteHubPart = .all
   @StateObject private var store: SiteStore
+  @State private var query = ""
+  @State private var filterKind: EquipmentKind?
+  @State private var onlyMissing = false
   @State private var adding: EquipmentKind?
   @State private var editing: EquipmentItem?
   @State private var share: SiteShare?
@@ -826,18 +879,24 @@ struct SiteHubScreen: View {
   @State private var measured: [MeasuredOpening] = []
   @State private var scanningObject = false
 
-  init(house: HouseProject) {
+  init(house: HouseProject, part: SiteHubPart = .all) {
     self.house = house
+    self.part = part
     _store = StateObject(wrappedValue: SiteStore(houseURL: house.url, fallbackName: house.name))
   }
 
+  private func shows(_ parts: SiteHubPart...) -> Bool { part == .all || parts.contains(part) }
+
   var body: some View {
     List {
+      if part == .all {
       Section {
         Button { scanningObject = true } label: {
           Label("Scan object in detail (pump, valve set)", systemImage: "cube.transparent").font(.headline)
         }
       }
+      }
+      if shows(.report) {
       Section {
         NavigationLink {
           SiteChecklistScreen(house: house, store: store)
@@ -857,6 +916,8 @@ struct SiteHubScreen: View {
         TextField("Site name", text: $store.site.siteName)
         TextField("Client", text: $store.site.client)
       }
+      }
+      if shows(.video) {
       Section {
         NavigationLink {
           WalkVideosScreen(store: store)
@@ -881,7 +942,11 @@ struct SiteHubScreen: View {
           } icon: { Image(systemName: "map") }
         }
       } footer: { Text("Names you say in the video show up as quick picks when you add notes during the scan.") }
+      }
 
+      if part == .equipment { equipmentSections }
+
+      if part == .all {
       Section {
         Menu {
           ForEach(EquipmentKind.allCases) { k in
@@ -901,7 +966,9 @@ struct SiteHubScreen: View {
           }
         }
       }
+      }
 
+      if shows(.measure) {
       if !mentions.isEmpty {
         Section {
           ForEach(mentions) { m in
@@ -953,24 +1020,44 @@ struct SiteHubScreen: View {
           }
         }
       }
+      }
 
+      if shows(.report) {
       Section {
         Button { exportPDF() } label: { Label("Export PDF register", systemImage: "doc.richtext") }
         Button { exportBoQ() } label: { Label("Draft BoQ (CSV for the quote)", systemImage: "tablecells") }
       } footer: {
         Text("The PDF has the register with photos, levels, condition summary and a draft bill of quantities. Prices are added at the office from the supplier list.")
       }
+      }
     }
-    .navigationTitle(store.site.jobNumber.isEmpty ? "Site register" : store.site.jobNumber)
+    .scrollContentBackground(.hidden)
+    .background(Fieldwork.paper)
+    .tint(Fieldwork.blue)
+    .toolbar {
+      if part == .equipment {
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu {
+            ForEach(EquipmentKind.allCases) { k in
+              Button { adding = k } label: { Label(k.title, systemImage: k.symbol) }
+            }
+          } label: { Label("Add", systemImage: "plus").labelStyle(.titleAndIcon).font(.body.weight(.semibold)) }
+            .accessibilityLabel("Add equipment")
+        }
+      }
+    }
+    .navigationTitle(part != .all ? part.title : (store.site.jobNumber.isEmpty ? "Site register" : store.site.jobNumber))
     .sheet(isPresented: $scanningObject, onDismiss: { store.site = SiteIO.load(store.houseURL) }) { ScanObjectScreen(house: house) }
     .navigationBarTitleDisplayMode(.inline)
     .onChange(of: store.site.jobNumber) { _, _ in store.save() }
     .onChange(of: store.site.siteName) { _, _ in store.save() }
     .onChange(of: store.site.client) { _, _ in store.save() }
     .onAppear {
-      levels = SiteLevels.all(house)
-      mentions = OpeningChecklist.mentions(house.url)
-      measured = OpeningChecklist.measured(house: house, current: nil)
+      if shows(.measure, .report) {
+        levels = SiteLevels.all(house)
+        mentions = OpeningChecklist.mentions(house.url)
+        measured = OpeningChecklist.measured(house: house, current: nil)
+      }
     }
     .overlay { if busy { ProgressView("Making the PDF…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
     .sheet(item: $adding) { kind in
@@ -981,6 +1068,131 @@ struct SiteHubScreen: View {
     .alert("Something went wrong", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
       Button("OK") { store.error = nil }
     } message: { Text(store.error ?? "") }
+  }
+
+  // MARK: Equipment tab
+
+  private var shownItems: [EquipmentItem] {
+    let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+    return store.site.items.filter { it in
+      (filterKind == nil || it.kind == filterKind) &&
+      (!onlyMissing || !missingInfo(it).isEmpty) &&
+      (q.isEmpty || it.tag.lowercased().contains(q) || it.summary.lowercased().contains(q) || it.location.lowercased().contains(q))
+    }
+  }
+
+  /// what still has to be filled in for an item before it can be drawn and ordered
+  private func missingInfo(_ item: EquipmentItem) -> [String] {
+    var m: [String] = []
+    switch item.kind {
+    case .pump:
+      if item.value("Make").isEmpty || item.value("Model").isEmpty { m.append("nameplate") }
+      if item.value("Suction DN").isEmpty || item.value("Delivery DN").isEmpty { m.append("pipe sizes") }
+      if item.value("Plinth (mm)").isEmpty { m.append("plinth size") }
+    case .motor:
+      if item.value("Power (kW)").isEmpty { m.append("kW") }
+    case .valve, .fitting:
+      if item.value("DN").isEmpty || item.value("PN").isEmpty { m.append("size") }
+    case .pipe, .flowMeter:
+      if item.value("DN").isEmpty { m.append("size") }
+    default:
+      break
+    }
+    if item.photos.isEmpty { m.append("photo") }
+    return m
+  }
+
+  private func chip(_ title: String, on: Bool, warn: Bool = false, _ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title).font(.subheadline.weight(on ? .semibold : .regular))
+        .foregroundStyle(on ? Color.white : (warn ? Fieldwork.amber : Fieldwork.ink))
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(on ? Fieldwork.navy : Color.white, in: Capsule())
+        .overlay(Capsule().strokeBorder(on ? Color.clear : Fieldwork.rule))
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(on ? .isSelected : [])
+  }
+
+  @ViewBuilder private var equipmentSections: some View {
+    let all = store.site.items
+    let missingCount = all.filter { !missingInfo($0).isEmpty }.count
+    Section {
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass").foregroundStyle(Fieldwork.secondary)
+        TextField("Search tag, make, size", text: $query).textInputAutocapitalization(.never).autocorrectionDisabled()
+        if !query.isEmpty {
+          Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Fieldwork.secondary) }
+            .buttonStyle(.plain).accessibilityLabel("Clear search")
+        }
+      }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          chip("All \(all.count)", on: filterKind == nil && !onlyMissing) { filterKind = nil; onlyMissing = false }
+          if missingCount > 0 {
+            chip("Missing \(missingCount)", on: onlyMissing, warn: true) { onlyMissing.toggle() }
+          }
+          ForEach(EquipmentKind.allCases) { k in
+            let n = all.filter { $0.kind == k }.count
+            if n > 0 {
+              chip("\(k.plural) \(n)", on: filterKind == k) { filterKind = filterKind == k ? nil : k }
+            }
+          }
+        }.padding(.vertical, 2)
+      }
+      .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+    }
+    if all.isEmpty {
+      Section {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("No equipment yet").font(.headline)
+          Text("Tap Add to record a pump, valve, pipe or panel: tag, nameplate photo and sizes. Scan object makes a 3D model of it.")
+            .font(.subheadline).foregroundStyle(Fieldwork.secondary)
+          Menu {
+            ForEach(EquipmentKind.allCases) { k in
+              Button { adding = k } label: { Label(k.title, systemImage: k.symbol) }
+            }
+          } label: { Label("Add equipment", systemImage: "plus.circle.fill").font(.headline) }
+        }.padding(.vertical, 6)
+      }
+    } else if shownItems.isEmpty {
+      Section { Text("Nothing matches. Clear the search or the filter.").foregroundStyle(Fieldwork.secondary) }
+    }
+    ForEach(EquipmentKind.allCases) { kind in
+      let list = shownItems.filter { $0.kind == kind }.sorted { $0.tag.localizedStandardCompare($1.tag) == .orderedAscending }
+      if !list.isEmpty {
+        Section(kind.plural) {
+          ForEach(list) { item in
+            Button { editing = item } label: { equipmentRow(item) }.buttonStyle(.plain)
+              .swipeActions { Button("Delete", role: .destructive) { store.delete(item) } }
+          }
+        }
+      }
+    }
+  }
+
+  private func equipmentRow(_ item: EquipmentItem) -> some View {
+    let miss = missingInfo(item)
+    let photo = item.photos.first.flatMap { SiteIO.isSafe($0) ? store.folder.appendingPathComponent($0) : nil }
+    return HStack(spacing: 12) {
+      ItemThumb(url: photo, symbol: item.kind.symbol)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(item.summary.isEmpty ? item.tag : item.tag + " · " + item.summary)
+          .font(.body.weight(.semibold)).foregroundStyle(Fieldwork.ink).lineLimit(2)
+        if !miss.isEmpty {
+          Text("Missing: " + miss.joined(separator: ", ")).font(.footnote).foregroundStyle(Fieldwork.amber)
+        } else if item.condition != .none && item.condition != .good {
+          Text(item.condition.title + (item.action.isEmpty ? "" : " · " + item.action)).font(.footnote)
+            .foregroundStyle(item.condition.color).lineLimit(1)
+        } else if !item.location.isEmpty {
+          Text(item.location).font(.footnote).foregroundStyle(Fieldwork.secondary)
+        }
+      }
+      Spacer(minLength: 4)
+      if item.model3D != nil { ClarityTag(text: "3D", color: Fieldwork.green) }
+    }
+    .padding(.vertical, 2)
+    .contentShape(Rectangle())
   }
 
   private func row(_ item: EquipmentItem) -> some View {

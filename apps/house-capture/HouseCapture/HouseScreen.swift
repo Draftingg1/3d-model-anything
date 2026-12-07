@@ -6,6 +6,39 @@ enum HousePreviews {
   static func session(_ house: HouseProject, _ session: HouseProject.Session) -> some View { SessionViewer(house: house, session: session) }
 }
 
+/// the bar at the bottom of a site: Site · Equipment · Measure · Video · Report (Brendan chose this, 7 Dec 2026)
+enum SiteTab: String, CaseIterable, Identifiable {
+  case site, equipment, measure, video, report
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .site: return "Site"
+    case .equipment: return "Equipment"
+    case .measure: return "Measure"
+    case .video: return "Video"
+    case .report: return "Report"
+    }
+  }
+  var symbol: String {
+    switch self {
+    case .site: return "house"
+    case .equipment: return "shippingbox"
+    case .measure: return "ruler"
+    case .video: return "video"
+    case .report: return "doc.text"
+    }
+  }
+  var part: SiteHubPart {
+    switch self {
+    case .site: return .all
+    case .equipment: return .equipment
+    case .measure: return .measure
+    case .video: return .video
+    case .report: return .report
+    }
+  }
+}
+
 /// One house: its areas (zones) with their rooms and scan history, its sessions, and the
 /// buttons to continue scanning, start a new area, preview and share.
 struct HouseScreen: View {
@@ -34,20 +67,29 @@ struct HouseScreen: View {
   @State private var siteStore: SiteStore?
   @State private var checklist: [ChecklistItem] = []
   @State private var pipeCount: Int?
+  @State private var tab: SiteTab = .site
 
   var body: some View {
     Group {
       if let house {
-        list(house)
+        if tab == .site {
+          list(house)
+        } else {
+          SiteHubScreen(house: house, part: tab.part).id(tab)
+        }
       } else {
         ProgressView()
       }
     }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if house != nil { tabBar }
+    }
+    .onChange(of: tab) { _, t in if t == .site { reload() } }
     .disabled(busy != nil)
     .background(Fieldwork.paper)
     .tint(Fieldwork.blue)
     .foregroundStyle(Fieldwork.ink)
-    .navigationTitle("")
+    .navigationTitle(tab == .site ? "" : tab.title)
     .clarityNavyBar()
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
@@ -135,11 +177,16 @@ struct HouseScreen: View {
           }
           HStack(spacing: 8) {
             ClarityStat(value: "\(house.rooms.count)", label: "Areas")
-            ClarityStat(value: "\(siteStore?.site.items.count ?? 0)", label: "Items")
-            ClarityStat(value: pipeCount.map { "\($0)" } ?? "–", label: "Pipes")
-            ClarityStat(value: "\(siteStore?.site.videos.count ?? 0)", label: "Videos")
+            Button { tab = .equipment } label: {
+              ClarityStat(value: "\(siteStore?.site.items.count ?? 0)", label: "Items")
+            }.buttonStyle(.plain)
+            Button { tab = .measure } label: {
+              ClarityStat(value: pipeCount.map { "\($0)" } ?? "–", label: "Pipes")
+            }.buttonStyle(.plain)
+            Button { tab = .video } label: {
+              ClarityStat(value: "\(siteStore?.site.videos.count ?? 0)", label: "Videos")
+            }.buttonStyle(.plain)
           }
-          SiteHubLink(house: house).padding(.horizontal, 14).clarityCard()
 
           ClaritySectionLabel(text: "Areas").padding(.top, 4)
           if house.rooms.isEmpty {
@@ -196,6 +243,29 @@ struct HouseScreen: View {
         }.padding(16).padding(.bottom, 12)
       }
     }
+  }
+
+  private var tabBar: some View {
+    HStack(spacing: 0) {
+      ForEach(SiteTab.allCases) { t in
+        Button { tab = t } label: {
+          VStack(spacing: 3) {
+            Image(systemName: tab == t && t != .measure ? t.symbol + ".fill" : t.symbol)
+              .font(.system(size: 20, weight: tab == t ? .semibold : .regular))
+            Text(t.title).font(.caption2.weight(tab == t ? .bold : .regular))
+          }
+          .foregroundStyle(tab == t ? Fieldwork.navy : Fieldwork.secondary)
+          .frame(maxWidth: .infinity, minHeight: 50)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t.title)
+        .accessibilityAddTraits(tab == t ? .isSelected : [])
+      }
+    }
+    .padding(.top, 4)
+    .background(Color.white.ignoresSafeArea(edges: .bottom))
+    .overlay(alignment: .top) { Rectangle().fill(Fieldwork.rule).frame(height: 0.5) }
   }
 
   /// navy block: job, site name, backup and datum
