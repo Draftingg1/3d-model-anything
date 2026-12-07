@@ -143,7 +143,7 @@ struct HomeView: View {
       .navigationDestination(for: String.self) { id in
         HouseScreen(houseID: id, generation: generation, onCapture: startCapture, onGone: { path.removeAll() })
       }
-      .onAppear(perform: reload)
+      .onAppear { reload(); OfficeQueue.shared.start() }
       .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
         Button("OK") { error = nil }
         if AVCaptureDevice.authorizationStatus(for: .video) == .denied {

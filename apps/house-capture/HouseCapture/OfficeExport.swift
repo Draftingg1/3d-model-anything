@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 import SwiftUI
 import UIKit
 
@@ -285,5 +286,133 @@ enum HeardItems {
     let digits = s.filter(\.isNumber)
     guard letters == kind.prefix.uppercased(), let n = Int(digits) else { return nil }
     return String(format: "%@-%02d", kind.prefix, n)
+  }
+}
+
+// MARK: - Offline-safe send: sites waiting for the office folder (build 30)
+
+/// Sites whose Send to office failed (no signal, OneDrive not reachable) wait here and are sent again
+/// on their own when the phone has a connection and the app is open. The send always uses the site as
+/// it is at that moment, so anything added after tapping Send goes too.
+@MainActor
+final class OfficeQueue: ObservableObject {
+  static let shared = OfficeQueue()
+
+  struct Entry: Codable, Equatable {
+    var house: String
+    var name: String
+    var queuedAt: Date
+    var tries: Int = 0
+    var lastTry: Date?
+    var lastError: String?
+  }
+
+  @Published private(set) var entries: [Entry] = []
+  @Published private(set) var sending: String?
+  /// house id → when it last reached the office folder
+  @Published private(set) var sent: [String: Date] = [:]
+  @Published private(set) var online = true
+  /// short message after a queued site was sent on its own
+  @Published var lastNews: String?
+
+  private let key = "officeQueue", sentKey = "officeSent"
+  private let monitor = NWPathMonitor()
+  private var started = false
+
+  private init() {
+    if let d = UserDefaults.standard.data(forKey: key), let e = try? JSONDecoder().decode([Entry].self, from: d) { entries = e }
+    if let d = UserDefaults.standard.data(forKey: sentKey), let s = try? JSONDecoder().decode([String: Date].self, from: d) { sent = s }
+  }
+
+  /// call once (home screen); watches the connection and the app coming back to the front
+  func start() {
+    guard !started else { return }
+    started = true
+    monitor.pathUpdateHandler = { path in
+      let ok = path.status == .satisfied
+      Task { @MainActor in
+        let was = OfficeQueue.shared.online
+        OfficeQueue.shared.online = ok
+        if ok && !was { OfficeQueue.shared.retryAll(force: true) }
+      }
+    }
+    monitor.start(queue: DispatchQueue(label: "office-queue-network"))
+    NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+      Task { @MainActor in OfficeQueue.shared.retryAll(force: true) }
+    }
+    retryAll()
+  }
+
+  func entry(_ house: String) -> Entry? { entries.first { $0.house == house } }
+
+  func enqueue(_ house: HouseProject, error: String?) {
+    var e = entry(house.id) ?? Entry(house: house.id, name: house.name, queuedAt: Date())
+    e.tries += 1
+    e.lastTry = Date()
+    e.lastError = error
+    entries.removeAll { $0.house == house.id }
+    entries.append(e)
+    save()
+  }
+
+  func cancel(_ house: String) {
+    entries.removeAll { $0.house == house }
+    save()
+  }
+
+  func markSent(_ house: String) {
+    sent[house] = Date()
+    entries.removeAll { $0.house == house }
+    save()
+  }
+
+  /// sends every waiting site, one after the other
+  func retryAll(force: Bool = false) {
+    guard sending == nil, online, OfficeFolder.isSet else { return }
+    // don't hammer a folder that keeps failing: wait longer after each try (30 s, 60 s … max 10 min)
+    guard let next = entries.first(where: { e in
+      guard !force, let last = e.lastTry else { return true }
+      return Date().timeIntervalSince(last) > min(600, Double(e.tries) * 30)
+    }) else { return }
+    sendNow(next.house)
+  }
+
+  /// sends one site now; queues it again if it fails
+  func sendNow(_ id: String, done: ((Result<OfficeSender.Result, Error>) -> Void)? = nil) {
+    guard sending == nil else {
+      done?(.failure(SiteError("Another site is being sent right now. Try again in a minute.")))
+      return
+    }
+    let url = HouseProject.root.appendingPathComponent(id, isDirectory: true)
+    guard let house = try? HouseProject.load(url: url) else { cancel(id); return } // site deleted
+    guard let root = OfficeFolder.resolve() else {
+      enqueue(house, error: "Office folder not picked")
+      done?(.failure(SiteError("Pick the office folder first (Report tab).")))
+      return
+    }
+    sending = id
+    Task {
+      let r = await Task.detached(priority: .utility) { () -> Result<OfficeSender.Result, Error> in
+        let site = SiteIO.load(house.url)
+        let levels = SiteLevels.all(house)
+        return Result { try OfficeSender.send(house: house, site: site, levels: levels, root: root) }
+      }.value
+      sending = nil
+      switch r {
+      case .success(let res):
+        let wasQueued = entry(id) != nil
+        markSent(id)
+        if wasQueued && done == nil { lastNews = "\(house.name) was sent to \(res.jobFolder)." }
+      case .failure(let e):
+        enqueue(house, error: e.localizedDescription)
+      }
+      done?(r)
+      if case .success = r { retryAll(force: true) }
+    }
+  }
+
+  private func save() {
+    if let d = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(d, forKey: key) }
+    if let d = try? JSONEncoder().encode(sent) { UserDefaults.standard.set(d, forKey: sentKey) }
   }
 }

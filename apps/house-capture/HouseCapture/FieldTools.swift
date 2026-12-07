@@ -1093,16 +1093,21 @@ private struct NoteDraftSheet: View {
               .frame(maxHeight: 180)
               .frame(maxWidth: .infinity)
           }
+          .listRowBackground(Color.white)
         }
         if !context.isEmpty && draft.kind != .label {
           Section(draft.kind == .opening ? "Still to measure (from the walk-around video)" : "From the walk-around video") {
             ScrollView(.horizontal, showsIndicators: false) {
-              HStack {
+              HStack(spacing: 8) {
                 ForEach(context, id: \.self) { name in
-                  Button(name) { text = text.hasPrefix(name) ? text : name + ": " + text }
-                    .buttonStyle(.bordered).font(.footnote)
+                  Button { text = text.hasPrefix(name) ? text : name + ": " + text } label: {
+                    Text(name).font(.footnote.weight(.semibold))
+                      .padding(.horizontal, 12).padding(.vertical, 7)
+                      .foregroundStyle(text.hasPrefix(name) ? Color.white : Fieldwork.navy)
+                      .background(text.hasPrefix(name) ? Fieldwork.navy : Fieldwork.navy.opacity(0.08), in: Capsule())
+                  }.buttonStyle(.plain)
                 }
-              }
+              }.padding(.vertical, 2)
             }
           }
         }
@@ -1124,20 +1129,21 @@ private struct NoteDraftSheet: View {
         }
         Section {
           if draft.shot?.position != nil {
-            Label("Pinned where the crosshair pointed", systemImage: "mappin.and.ellipse")
+            Label("Pinned where the crosshair pointed", systemImage: "mappin.and.ellipse").foregroundStyle(Fieldwork.green)
           } else {
             Label("No surface under the crosshair: the note is saved with its photo but not pinned", systemImage: "mappin.slash")
-              .foregroundStyle(.orange)
+              .foregroundStyle(Fieldwork.amber)
           }
         }
         .font(.footnote)
       }
+      .clarityScreen()
       .navigationTitle(draft.kind == .label ? "Label" : (draft.kind == .voice ? "Voice note" : (draft.kind == .level ? (draft.datum ? "Set datum" : "Level") : (draft.kind == .tape ? "Tape" : (draft.kind == .slope ? "Slope" : (draft.kind == .opening ? "Opening" : (draft.kind == .pipe ? "Pipe" : "Note")))))))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Discard", role: .destructive, action: onCancel) }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Save") { onSave(text, Float(datumLevel.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "\u{2212}", with: "-"))) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          Button { onSave(text, Float(datumLevel.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "\u{2212}", with: "-"))) } label: { Text("Save").bold() }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
       .onAppear { text = draft.text }
@@ -1152,7 +1158,7 @@ private struct GapReportSheet: View {
   var body: some View {
     NavigationStack {
       List {
-        Section { Text(report.summary).font(.headline) }
+        Section { Text(report.summary).font(.headline).foregroundStyle(Fieldwork.ink) }
         ForEach(report.walls) { wall in
           Section {
             HStack {
@@ -1160,13 +1166,13 @@ private struct GapReportSheet: View {
               Spacer()
               Text("\(wall.percent)%")
                 .font(.subheadline.monospacedDigit().weight(.bold))
-                .foregroundStyle(wall.percent >= 90 ? Color.green : (wall.percent >= 60 ? Color.orange : Color.red))
+                .foregroundStyle(wall.percent >= 90 ? Fieldwork.green : (wall.percent >= 60 ? Fieldwork.amber : Fieldwork.red))
             }
             if wall.missing.isEmpty {
-              Label("Fully seen", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.footnote)
+              Label("Fully seen", systemImage: "checkmark.circle.fill").foregroundStyle(Fieldwork.green).font(.footnote)
             } else {
               ForEach(wall.missing, id: \.self) { m in
-                Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)
+                Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Fieldwork.amber).font(.footnote)
               }
             }
           }
@@ -1181,6 +1187,7 @@ private struct GapReportSheet: View {
             .font(.caption).foregroundStyle(.secondary)
         }
       }
+      .clarityScreen()
       .navigationTitle("Missed spots")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Keep scanning", action: onClose) } }
@@ -1207,11 +1214,12 @@ private struct NotesListSheet: View {
                   systemImage: note.kind == .label ? "text.viewfinder" : (note.kind == .voice ? "mic.fill" : (note.kind == .level ? "ruler" : (note.kind == .tape ? "point.topleft.down.to.point.bottomright.curvepath" : (note.kind == .slope ? "level" : (note.kind == .opening ? "rectangle.dashed" : (note.kind == .pipe ? "circle.circle" : "square.and.pencil")))))))
               .font(.caption.weight(.bold)).foregroundStyle(.secondary)
             Text(note.text).font(.body)
-            if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(.orange) }
+            if note.position == nil { Text("not pinned").font(.caption2).foregroundStyle(Fieldwork.amber) }
           }
           .swipeActions { Button("Delete", role: .destructive) { tools.delete(note) } }
         }
       }
+      .clarityScreen()
       .navigationTitle("Notes in this area")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }

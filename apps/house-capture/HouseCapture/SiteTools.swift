@@ -885,6 +885,7 @@ struct SiteHubScreen: View {
   @State private var pickingOffice = false
   @State private var officeName = OfficeFolder.name
   @State private var officeDone: OfficeSender.Result?
+  @ObservedObject private var queue = OfficeQueue.shared
 
   init(house: HouseProject, part: SiteHubPart = .all) {
     self.house = house
@@ -1040,13 +1041,14 @@ struct SiteHubScreen: View {
             }
           } icon: { Image(systemName: "paperplane.fill") }
         }.disabled(store.site.jobNumber.trimmingCharacters(in: .whitespaces).isEmpty)
+        officeStatus
         HStack {
           Label("Office folder: " + officeName, systemImage: "folder").font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(1)
           Spacer()
           Button(OfficeFolder.isSet ? "Change" : "Pick") { pickingOffice = true }.font(.footnote.weight(.semibold))
         }
       } header: { Text("Office") } footer: {
-        Text("Pick the OneDrive folder that holds the job folders once (e.g. PROJECTS 2027). The app finds the folder starting with the job number and fills 07 SITE, 02 PHOTOS, 04 SCANS and 01 SITE PACK. It never overwrites a file.")
+        Text("Pick the OneDrive folder that holds the job folders once (e.g. PROJECTS 2027). The app finds the folder starting with the job number and fills 07 SITE, 02 PHOTOS, 04 SCANS and 01 SITE PACK. It never overwrites a file. No signal? Tap Send anyway: it waits and goes on its own when the phone is back in signal and the app is open.")
       }
       Section {
         Button { exportPDF() } label: { Label("Export PDF register", systemImage: "doc.richtext") }
@@ -1269,6 +1271,32 @@ struct SiteHubScreen: View {
     }
   }
 
+  @ViewBuilder private var officeStatus: some View {
+    if queue.sending == house.id && !busy {
+      HStack(spacing: 10) {
+        ProgressView()
+        Text("Sending to the office folder…").font(.subheadline).foregroundStyle(Fieldwork.ink)
+      }
+    } else if let e = queue.entry(house.id) {
+      VStack(alignment: .leading, spacing: 6) {
+        Label("Waiting to send · since " + e.queuedAt.formatted(date: .omitted, time: .shortened), systemImage: "clock.arrow.circlepath")
+          .font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.amber)
+        Text(queue.online ? "Goes on its own while the app is open. " + (e.lastError.map { "Last try: " + $0 } ?? "")
+                          : "No signal. It goes on its own when the phone is back in signal and the app is open.")
+          .font(.caption).foregroundStyle(Fieldwork.secondary).lineLimit(3)
+        HStack(spacing: 16) {
+          Button("Try now") { sendToOffice() }.font(.footnote.weight(.semibold)).buttonStyle(.borderless)
+          Button("Don't send", role: .destructive) { queue.cancel(house.id) }.font(.footnote).buttonStyle(.borderless)
+        }
+      }.padding(.vertical, 2)
+    } else if let d = queue.sent[house.id] {
+      Label("Sent " + d.formatted(date: .abbreviated, time: .shortened), systemImage: "checkmark.circle.fill")
+        .font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.green)
+    } else if !queue.online {
+      Label("No signal: Send will wait and go on its own", systemImage: "wifi.slash").font(.footnote).foregroundStyle(Fieldwork.secondary)
+    }
+  }
+
   private func addHeard(_ h: HeardItem, as kind: EquipmentKind) {
     var item = EquipmentItem(id: SiteIO.newID(), tag: HeardItems.tag(in: h.name, kind: kind) ?? store.nextTag(kind), kind: kind)
     item.location = h.name
@@ -1295,18 +1323,21 @@ struct SiteHubScreen: View {
   }
 
   private func sendToOffice() {
-    guard let root = OfficeFolder.resolve() else { pickingOffice = true; return }
+    guard OfficeFolder.resolve() != nil else { pickingOffice = true; return }
     store.save()
+    OfficeQueue.shared.start()
+    guard queue.online else {
+      queue.enqueue(house, error: "No signal")
+      return
+    }
     busyText = "Sending to the office folder…"; busy = true
-    let site = store.site, lv = levels, h = house
-    Task {
-      let r = await Task.detached(priority: .userInitiated) { Result { try OfficeSender.send(house: h, site: site, levels: lv, root: root) } }.value
+    queue.sendNow(house.id) { r in
       busy = false; busyText = "Making the PDF…"
       store.site = SiteIO.load(store.houseURL)
       switch r {
       case .success(let res): officeDone = res
       case .failure(let e):
-        store.error = e.localizedDescription + "\n\nIf OneDrive won't let the app write, pick the folder again (Change), or use Export PDF / Back up site and share to OneDrive."
+        store.error = e.localizedDescription + "\n\nIt will be sent on its own when the phone has signal and the app is open (see Office). If OneDrive keeps refusing, pick the folder again (Change), or use Export PDF / Back up site and share to OneDrive."
       }
     }
   }
@@ -1360,11 +1391,22 @@ struct ItemEditor: View {
               HStack(spacing: 6) {
                 ClarityTag(text: item.kind.title)
                 if item.model3D != nil { ClarityTag(text: "3D model", color: Fieldwork.green) }
-                if item.condition != .none && item.condition != .good { ClarityTag(text: item.condition.title, color: Fieldwork.amber) }
+                if item.condition != .none && item.condition != .good { ClarityTag(text: item.condition.title, color: item.condition == .poor ? Fieldwork.red : Fieldwork.amber) }
               }
               Text(item.summary.isEmpty ? item.tag : item.summary).font(.title3.weight(.bold)).foregroundStyle(Fieldwork.ink)
               if !item.location.isEmpty {
                 Text(item.location).font(.subheadline).foregroundStyle(Fieldwork.secondary)
+              }
+              let missing = JobManagerExport.missing(item)
+              if !missing.isEmpty {
+                Label("Still needed: " + missing.joined(separator: ", "), systemImage: "exclamationmark.circle.fill")
+                  .font(.footnote.weight(.semibold)).foregroundStyle(Fieldwork.amber)
+                  .padding(.horizontal, 10).padding(.vertical, 6)
+                  .background(Fieldwork.amber.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                  .padding(.top, 4)
+              } else {
+                Label("All the basics are in", systemImage: "checkmark.circle.fill")
+                  .font(.footnote.weight(.semibold)).foregroundStyle(Fieldwork.green).padding(.top, 4)
               }
             }.padding(14)
           }
@@ -1372,19 +1414,25 @@ struct ItemEditor: View {
         }
         Section {
           HStack {
-            Text("Tag")
+            Text("Tag").foregroundStyle(Fieldwork.secondary)
             Spacer()
             TextField("Tag", text: $item.tag).multilineTextAlignment(.trailing).font(.body.monospaced().weight(.bold))
+              .foregroundStyle(Fieldwork.navy)
               .textInputAutocapitalization(.characters)
           }
           TextField("Where (e.g. Pump 1 delivery)", text: $item.location)
-        }
+        } header: { ClaritySectionLabel(text: "Tag and place") }
         Section {
-          Button {
-            plateMode = true
-            camera = .photo
-          } label: { Label(readingPlate ? "Reading…" : "Read nameplate", systemImage: "text.viewfinder") }
-            .disabled(readingPlate)
+          HStack(spacing: 10) {
+            Button {
+              plateMode = true
+              camera = .photo
+            } label: { ClarityTileLabel(title: readingPlate ? "Reading…" : "Read nameplate", systemImage: "text.viewfinder") }
+              .buttonStyle(ClarityTileButtonStyle()).disabled(readingPlate)
+            Button { plateMode = false; camera = .photo } label: { ClarityTileLabel(title: "Add photo", systemImage: "camera.fill") }
+              .buttonStyle(ClarityTileButtonStyle(filled: false))
+          }
+          .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
           if !plateLines.isEmpty {
             DisclosureGroup("Text found (\(plateLines.count) lines)") {
               Text(plateLines.joined(separator: "\n")).font(.caption.monospaced())
@@ -1392,10 +1440,10 @@ struct ItemEditor: View {
           }
         } footer: { Text("Take a photo of the plate. Fields that are still empty are filled from it; check them before saving.") }
 
-        Section(item.kind.title) {
+        Section {
           ForEach(item.kind.fields, id: \.self) { key in
             HStack {
-              Text(key).foregroundStyle(.secondary)
+              Text(key).foregroundStyle(Fieldwork.secondary)
               Spacer()
               TextField(key, text: Binding(get: { item.values[key] ?? "" }, set: { item.values[key] = $0 }))
                 .multilineTextAlignment(.trailing)
@@ -1408,7 +1456,7 @@ struct ItemEditor: View {
                 item.values["DN"] = String(s.dn)
               } label: { Label("Pipe OD \(Int(od)) mm suggests DN\(s.dn) – use it", systemImage: "wand.and.stars") }
             } else {
-              Text("No standard size within 6 % of \(Int(od)) mm. Check the measurement.").font(.footnote).foregroundStyle(.orange)
+              Text("No standard size within 6 % of \(Int(od)) mm. Check the measurement.").font(.footnote).foregroundStyle(Fieldwork.amber)
             }
           }
           if item.kind == .pipe {
@@ -1416,15 +1464,20 @@ struct ItemEditor: View {
           }
           if !item.kind.typePicks.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-              HStack {
+              HStack(spacing: 8) {
                 ForEach(item.kind.typePicks, id: \.self) { t in
-                  Button(t) { item.values["Type"] = t }
-                    .buttonStyle(.bordered).tint(item.value("Type") == t ? .blue : .gray).font(.footnote)
+                  let on = item.value("Type") == t
+                  Button { item.values["Type"] = t } label: {
+                    Text(t).font(.footnote.weight(.semibold))
+                      .padding(.horizontal, 12).padding(.vertical, 7)
+                      .foregroundStyle(on ? Color.white : Fieldwork.navy)
+                      .background(on ? Fieldwork.navy : Fieldwork.navy.opacity(0.08), in: Capsule())
+                  }.buttonStyle(.plain)
                 }
-              }
+              }.padding(.vertical, 2)
             }
           }
-        }
+        } header: { ClaritySectionLabel(text: item.kind.title) }
 
         if item.kind == .valve || item.kind == .fitting || item.kind == .pipe || item.kind == .flowMeter {
           if item.kind == .valve {
@@ -1433,7 +1486,7 @@ struct ItemEditor: View {
           FlangeSection(item: $item)
         }
 
-        Section("Condition") {
+        Section {
           Picker("Rating", selection: $item.condition) {
             ForEach(ItemCondition.allCases) { Text($0.title).tag($0) }
           }.pickerStyle(.segmented)
@@ -1441,26 +1494,33 @@ struct ItemEditor: View {
             TextField("What is wrong", text: $item.problem, axis: .vertical)
             TextField("Action (e.g. replace gasket and bolt set)", text: $item.action, axis: .vertical)
           }
-        }
+        } header: { ClaritySectionLabel(text: "Condition") }
 
         EquipmentModelSection(store: store, item: $item)
 
-        Section("Photos") {
-          if !item.photos.isEmpty {
-            ScrollView(.horizontal) {
-              HStack {
-                ForEach(item.photos, id: \.self) { p in
-                  if let img = store.image(p) {
-                    Image(uiImage: img).resizable().scaledToFill().frame(width: 110, height: 110).clipped()
-                      .clipShape(RoundedRectangle(cornerRadius: 8))
-                      .contextMenu { Button("Remove photo", role: .destructive) { item.photos.removeAll { $0 == p } } }
-                  }
+        Section {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+              ForEach(item.photos, id: \.self) { p in
+                if let img = store.image(p) {
+                  Image(uiImage: img).resizable().scaledToFill().frame(width: 110, height: 110).clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contextMenu { Button("Remove photo", role: .destructive) { item.photos.removeAll { $0 == p } } }
                 }
               }
-            }
+              Button { plateMode = false; camera = .photo } label: {
+                VStack(spacing: 6) {
+                  Image(systemName: "camera.fill").font(.title3)
+                  Text("Add photo").font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(Fieldwork.blue)
+                .frame(width: 110, height: 110)
+                .background(Fieldwork.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Fieldwork.blue.opacity(0.35), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])))
+              }.buttonStyle(.plain)
+            }.padding(.vertical, 2)
           }
-          Button { plateMode = false; camera = .photo } label: { Label("Add photo", systemImage: "camera") }
-        }
+        } header: { ClaritySectionLabel(text: "Photos (\(item.photos.count))") }
       }
       .scrollContentBackground(.hidden)
       .background(Fieldwork.paper)
@@ -1470,13 +1530,13 @@ struct ItemEditor: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Save") {
+          Button {
             var c = item
             // the 3D model may have finished building while this editor was open
             if let cur = store.site.items.first(where: { $0.id == item.id }) { c.model3D = cur.model3D }
             store.upsert(c)
             dismiss()
-          }
+          } label: { Text("Save").bold() }
         }
       }
       .sheet(isPresented: $measuringFall) {

@@ -504,29 +504,47 @@ struct CaptureScreen: View {
     let gaps = Float(cells.filter { $0.z < 0.35 }.count) * CoverageEngine.cellSize * CoverageEngine.cellSize
     let far = Float(cells.filter { $0.z >= 0.35 && $0.z < CoverageEngine.goodScore }.count) * CoverageEngine.cellSize * CoverageEngine.cellSize
     return NavigationStack {
+      let pct = controller.stats.percent
+      let good = pct >= 85
+      ScrollView {
       VStack(alignment: .leading, spacing: 14) {
-        HStack(alignment: .firstTextBaseline) {
-          Text("\(controller.stats.percent)%").font(.system(size: 44, weight: .bold).monospacedDigit())
-          Text("photographed well").font(.headline).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(pct)%").font(.system(size: 44, weight: .bold).monospacedDigit()).foregroundStyle(good ? Fieldwork.green : Fieldwork.amber)
+            Text("photographed well").font(.headline).foregroundStyle(Fieldwork.secondary)
+            Spacer()
+            ClarityTag(text: good ? "Good to save" : "Gaps left", color: good ? Fieldwork.green : Fieldwork.amber)
+          }
+          ClarityProgressBar(fraction: Double(pct) / 100, tint: good ? Fieldwork.green : Fieldwork.amber)
         }
-        Label("Scanned for " + Self.clock(controller.scanSeconds(at: Date())), systemImage: "timer").font(.subheadline.weight(.semibold))
+        .padding(14).clarityCard()
+        HStack(spacing: 10) {
+          ClarityStat(value: Self.clock(controller.scanSeconds(at: Date())), label: "scanned for")
+          ClarityStat(value: String(format: "%.1f m²", gaps), label: "no photo")
+          ClarityStat(value: String(format: "%.1f m²", far), label: "only from far")
+        }
         CoverageMap(coverage: controller.coverage, camera: nil, photos: controller.photoPositions,
                     redSpots: [], cells: cells)
           .frame(height: 300).frame(maxWidth: .infinity)
-          .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+          .background(Fieldwork.navy, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         HStack(spacing: 14) {
-          Label(String(format: "%.1f m² no photo", gaps), systemImage: "square.fill").foregroundStyle(CoverageMap.cellColor(0))
-          Label(String(format: "%.1f m² only from far", far), systemImage: "square.fill").foregroundStyle(.orange)
+          Label("no photo", systemImage: "square.fill").foregroundStyle(CoverageMap.cellColor(0))
+          Label("only from far", systemImage: "square.fill").foregroundStyle(Fieldwork.amber)
+          Label("done", systemImage: "square.fill").foregroundStyle(Fieldwork.green)
         }.font(.footnote.weight(.semibold))
         Text("Seen from above, north up. Walk to the pink and amber squares and point the camera at them from 1–2 m, then save.")
-          .font(.footnote).foregroundStyle(.secondary)
-        Spacer()
-        Button { checkingSave = false } label: { Label("Go back and fill the gaps", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity) }
-          .buttonStyle(.borderedProminent).controlSize(.large)
-        Button { checkingSave = false; saveArea() } label: { Text("Save area").frame(maxWidth: .infinity) }
-          .buttonStyle(.bordered).controlSize(.large)
+          .font(.footnote).foregroundStyle(Fieldwork.secondary)
+        HStack(spacing: 10) {
+          Button { checkingSave = false } label: { ClarityTileLabel(title: "Fill the gaps", systemImage: "arrow.uturn.backward") }
+            .buttonStyle(ClarityTileButtonStyle(filled: !good))
+          Button { checkingSave = false; saveArea() } label: { ClarityTileLabel(title: "Save area", systemImage: "checkmark.circle.fill") }
+            .buttonStyle(ClarityTileButtonStyle(filled: good))
+        }
       }
       .padding()
+      }
+      .background(Fieldwork.paper)
+      .tint(Fieldwork.blue)
       .navigationTitle("Check before you save")
       .navigationBarTitleDisplayMode(.inline)
     }
