@@ -1,6 +1,8 @@
+import ARKit
 import QuickLook
 import RealityKit
 import SwiftUI
+import UIKit
 
 // Clarity Site: close-up 3D scan of one register item (pump, valve set) with Apple Object Capture.
 // The LiDAR room scan can't resolve anything under ~2–3 cm (flanges, bolts, shafts all melt together);
@@ -194,21 +196,60 @@ struct EquipmentCaptureScreen: View {
   }
 }
 
-/// AR Quick Look of a built model (rotate, zoom, or place it in the room in AR)
-struct ModelPreview: UIViewControllerRepresentable {
+/// AR Quick Look of a built model (rotate, zoom, or place it in the room in AR).
+/// Shown on its own, full screen, from the top view controller – the way Apple expects. Build 24 put the
+/// Quick Look controller inside a SwiftUI sheet, which closed the app on P-02 (7 Dec 2026).
+final class ModelPreviewSource: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+  /// kept alive while the viewer is open (the controller only holds it weakly)
+  static var current: ModelPreviewSource?
   let url: URL
-  func makeCoordinator() -> Coordinator { Coordinator(url: url) }
-  func makeUIViewController(context: Context) -> QLPreviewController {
-    let c = QLPreviewController()
-    c.dataSource = context.coordinator
-    return c
+  init(url: URL) { self.url = url }
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+    let item = ARQuickLookPreviewItem(fileAt: url)
+    item.allowsContentScaling = true
+    return item
   }
-  func updateUIViewController(_ c: QLPreviewController, context: Context) {}
-  final class Coordinator: NSObject, QLPreviewControllerDataSource {
-    let url: URL
-    init(url: URL) { self.url = url }
-    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
+  func previewControllerDidDismiss(_ controller: QLPreviewController) {
+    CaptureBreadcrumb.clear()
+    ModelPreviewSource.current = nil
+  }
+}
+
+enum ModelPreview {
+  enum Check { case ok, missing, stillBuilding, damaged }
+
+  /// a .usdz is a zip: it must start with a zip header and end with the zip's closing record.
+  /// A file that was only half written when the build stopped fails this.
+  static func check(_ url: URL, building: Bool) -> Check {
+    if building { return .stillBuilding }
+    guard let h = try? FileHandle(forReadingFrom: url) else { return .missing }
+    defer { try? h.close() }
+    guard let size = try? h.seekToEnd(), size > 1024 else { return .damaged }
+    guard (try? h.seek(toOffset: 0)) != nil, let head = try? h.read(upToCount: 4), head == Data([0x50, 0x4B, 0x03, 0x04]) else { return .damaged }
+    let tailLen = min(size, UInt64(70_000))
+    guard (try? h.seek(toOffset: size - tailLen)) != nil, let tail = try? h.read(upToCount: Int(tailLen)) else { return .damaged }
+    return tail.range(of: Data([0x50, 0x4B, 0x05, 0x06]), options: .backwards) != nil ? .ok : .damaged
+  }
+
+  @MainActor static func present(_ url: URL) {
+    guard let top = topViewController() else { return }
+    let s = ModelPreviewSource(url: url)
+    ModelPreviewSource.current = s
+    let c = QLPreviewController()
+    c.dataSource = s
+    c.delegate = s
+    c.modalPresentationStyle = .fullScreen
+    CaptureBreadcrumb.set("Opening 3D model")
+    top.present(c, animated: true)
+  }
+
+  @MainActor private static func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    var vc = scene?.windows.first { $0.isKeyWindow }?.rootViewController ?? scene?.windows.first?.rootViewController
+    while let p = vc?.presentedViewController, !p.isBeingDismissed { vc = p }
+    return vc
   }
 }
 
@@ -218,8 +259,11 @@ struct EquipmentModelSection: View {
   @Binding var item: EquipmentItem
   @ObservedObject private var builder = EquipmentModelBuilder.shared
   @State private var capturing = false
-  @State private var viewing = false
   @State private var confirmDelete = false
+  @State private var openProblem: String?
+  @State private var damaged = false
+  /// the last attempt to open this item's model never came back (the app closed)
+  @State private var lastOpenFailed = CaptureBreadcrumb.last?.hasPrefix("Opening 3D model") == true
 
   private var current: EquipmentItem { store.site.items.first { $0.id == item.id } ?? item }
   private var modelURL: URL? {
@@ -237,7 +281,20 @@ struct EquipmentModelSection: View {
         }
         Text("Building the 3D model on the phone. You can leave this screen; it carries on.").font(.caption).foregroundStyle(.secondary)
       } else if modelURL != nil {
-        Button { viewing = true } label: { Label("View 3D model", systemImage: "cube.fill").font(.headline) }
+        Button { openModel() } label: { Label("View 3D model", systemImage: "cube.fill").font(.headline) }
+        if let p = openProblem { Text(p).font(.caption).foregroundStyle(.orange) }
+        if damaged && EquipmentModels.photosMB(site: store.folder, itemID: item.id) > 1 {
+          Button { damaged = false; openProblem = nil; builder.build(item: item.id, store: store) } label: {
+            Label("Build the model again from the capture photos", systemImage: "hammer")
+          }
+        }
+        if lastOpenFailed {
+          Text("Last time the 3D model was opened, the app closed. Try again; if it closes again, use Share model file and send it to the office.")
+            .font(.caption).foregroundStyle(.orange)
+        }
+        if let u = modelURL {
+          ShareLink(item: u) { Label("Share model file (.usdz)", systemImage: "square.and.arrow.up") }
+        }
         Button { capturing = true } label: { Label("Scan again", systemImage: "arrow.clockwise") }
         let mb = EquipmentModels.photosMB(site: store.folder, itemID: item.id)
         if mb > 1 {
@@ -266,12 +323,24 @@ struct EquipmentModelSection: View {
         }
       }
     }
-    .sheet(isPresented: $viewing) {
-      if let url = modelURL { ModelPreview(url: url).ignoresSafeArea() }
-    }
     .confirmationDialog("Delete the capture photos?", isPresented: $confirmDelete, titleVisibility: .visible) {
       Button("Delete photos, keep the model", role: .destructive) { EquipmentModels.deletePhotos(site: store.folder, itemID: item.id) }
     } message: { Text("The 3D model stays. Without the photos it can't be rebuilt later at higher quality in the office.") }
+  }
+
+  private func openModel() {
+    openProblem = nil
+    damaged = false
+    lastOpenFailed = false
+    guard let url = modelURL else { openProblem = "The model file isn't on the phone any more. Scan again."; return }
+    switch ModelPreview.check(url, building: builder.isBuilding(item.id)) {
+    case .ok: ModelPreview.present(url)
+    case .missing: openProblem = "The model file isn't on the phone any more. Scan again."
+    case .stillBuilding: openProblem = "The model is still being built. Wait for it to finish."
+    case .damaged:
+      damaged = true
+      openProblem = "The model file is damaged (the build didn't finish writing it). Build it again from the capture photos, or Scan again."
+    }
   }
 }
 
