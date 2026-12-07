@@ -33,6 +33,10 @@ struct ClarityCard: ViewModifier {
 
 extension View {
   func clarityCard() -> some View { modifier(ClarityCard()) }
+  /// list screens in the Clarity look: paper background, blue buttons
+  func clarityScreen() -> some View {
+    self.scrollContentBackground(.hidden).background(Fieldwork.paper).tint(Fieldwork.blue)
+  }
   /// navy navigation bar with white title and buttons (home and site screens)
   func clarityNavyBar() -> some View {
     self.toolbarBackground(Fieldwork.navy, for: .navigationBar)

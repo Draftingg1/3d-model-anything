@@ -85,6 +85,7 @@ struct PipeListScreen: View {
         }
       }
     }
+    .clarityScreen()
     .navigationTitle("Pipe list")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear { pipes = SitePipes.list(house: house) }
@@ -134,6 +135,7 @@ struct TapeCheckScreen: View {
         }
       }
     }
+    .clarityScreen()
     .navigationTitle("Tape vs scan")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear { rows = SiteLevels.all(house) }

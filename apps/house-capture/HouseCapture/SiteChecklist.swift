@@ -158,19 +158,22 @@ struct SiteChecklistScreen: View {
     List {
       Section {
         let done = items.filter(\.done).count
-        HStack {
-          Text("\(done) of \(items.count) done").font(.title3.weight(.bold))
-          Spacer()
-          ProgressView(value: Double(done), total: Double(max(items.count, 1))).frame(width: 120)
-        }
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(alignment: .firstTextBaseline) {
+            Text("\(done) of \(items.count) done").font(.title3.weight(.bold)).foregroundStyle(Fieldwork.ink)
+            Spacer()
+            if !items.isEmpty && done == items.count { ClarityTag(text: "Ready to leave", color: Fieldwork.green) }
+          }
+          ClarityProgressBar(fraction: Double(done) / Double(max(items.count, 1)), tint: done == items.count ? Fieldwork.green : Fieldwork.amber)
+        }.padding(.vertical, 4)
       } footer: { Text("Ticks itself from the register, the scans and the notes. Mark items that don't apply as not on this site.") }
       Section {
         ForEach(items) { c in
           HStack(alignment: .top, spacing: 12) {
-            Image(systemName: c.done ? "checkmark.circle.fill" : "circle").foregroundStyle(c.done ? Color.green : Color.orange).font(.title3)
+            Image(systemName: c.done ? "checkmark.circle.fill" : "circle").foregroundStyle(c.done ? Fieldwork.green : Fieldwork.amber).font(.title3)
             VStack(alignment: .leading, spacing: 2) {
-              Text(c.title).font(.subheadline.weight(.semibold))
-              Text(skipped(c) ? "Not on this site" : c.detail).font(.caption).foregroundStyle(.secondary)
+              Text(c.title).font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.ink)
+              Text(skipped(c) ? "Not on this site" : c.detail).font(.caption).foregroundStyle(Fieldwork.secondary)
             }
           }
           .swipeActions {
@@ -181,6 +184,7 @@ struct SiteChecklistScreen: View {
         }
       }
     }
+    .clarityScreen()
     .navigationTitle("Before you leave")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear { items = SiteChecklist.make(house: house, site: store.site) }

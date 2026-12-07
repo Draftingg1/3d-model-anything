@@ -104,7 +104,7 @@ struct AppHelpScreen: View {
         Text("Scans are approximate. Verify measurements before construction or other precision work.").font(.footnote)
       }
     }
-    .scrollContentBackground(.hidden).background(Fieldwork.paper)
+    .clarityScreen()
     .navigationTitle("Help & privacy").navigationBarTitleDisplayMode(.inline)
   }
 }

@@ -22,35 +22,44 @@ struct FieldworkRoomScreen: View {
     ScrollView {
       if let house, let room {
         VStack(alignment: .leading, spacing: 22) {
-          VStack(alignment: .leading, spacing: 10) {
-            FieldworkEyebrow(text: "Saved area")
-            Text(room.name).font(.largeTitle.weight(.bold)).tracking(-1)
-            if let active = room.active {
-              Text("SCANNED " + active.capturedAt.formatted(date: .abbreviated, time: .shortened).uppercased())
-                .font(.system(.caption, design: .monospaced)).foregroundStyle(Fieldwork.secondary)
+          VStack(alignment: .leading, spacing: 8) {
+            Text("AREA").font(.caption.weight(.semibold)).tracking(1).foregroundStyle(Fieldwork.headerText)
+            Text(room.name).font(.title.weight(.bold)).foregroundStyle(.white)
+            HStack(spacing: 8) {
+              if let active = room.active {
+                ClarityChip(text: "Scanned " + active.capturedAt.formatted(date: .abbreviated, time: .shortened), systemImage: "checkmark.circle.fill", tint: Fieldwork.mint)
+              } else {
+                ClarityChip(text: "Not scanned yet", systemImage: "circle.dashed")
+              }
+              ClarityChip(text: "\(room.history.count) scan\(room.history.count == 1 ? "" : "s")", systemImage: "clock")
             }
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(18)
+          .background(Fieldwork.navy, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
           if let active = room.active, let session = house.session(active.session) {
             FieldworkRoomPreview(source: source(house, room, session, active))
               .id("\(active.session)/\(active.index)")
+              .padding(12).clarityCard()
             let record = manifests[active.session]?.rooms.first { $0.index == active.index }
-            HStack(alignment: .top, spacing: 28) {
-              metric(record?.photographedPercent.map { "\($0)%" } ?? "—", label: "photo detail")
-              Rectangle().fill(Fieldwork.rule).frame(width: 0.5, height: 42)
-              metric(record?.detailPhotos.map(String.init) ?? "—", label: "detail photos")
-              Spacer(minLength: 0)
+            HStack(spacing: 10) {
+              ClarityStat(value: record?.photographedPercent.map { "\($0)%" } ?? "—", label: "photo detail")
+              ClarityStat(value: record?.detailPhotos.map(String.init) ?? "—", label: "detail photos")
+              ClarityStat(value: "\(room.history.count)", label: "scans")
             }
             VStack(spacing: 10) {
-              Button { share(house.bundle(for: session), active.index, room.name) } label: {
-                Label(busy ? "Preparing area…" : "Share area", systemImage: "square.and.arrow.up")
-              }.buttonStyle(FieldworkButtonStyle()).disabled(busy)
-              Button { onCapture(house.id, room.zone, nil, room.id) } label: {
-                Label("Continue scanning", systemImage: "viewfinder")
-              }.buttonStyle(FieldworkButtonStyle(filled: false)).disabled(!CaptureController.isSupported || busy)
+              HStack(spacing: 10) {
+                Button { onCapture(house.id, room.zone, nil, room.id) } label: {
+                  ClarityTileLabel(title: "Continue scanning", systemImage: "viewfinder")
+                }.buttonStyle(ClarityTileButtonStyle()).disabled(!CaptureController.isSupported || busy)
+                Button { share(house.bundle(for: session), active.index, room.name) } label: {
+                  ClarityTileLabel(title: busy ? "Preparing…" : "Share area", systemImage: "square.and.arrow.up")
+                }.buttonStyle(ClarityTileButtonStyle(filled: false)).disabled(busy)
+              }
               Text("Start in this area so the phone can recognize your surroundings.")
                 .font(.caption).foregroundStyle(Fieldwork.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            FieldworkRule()
+            VStack(alignment: .leading, spacing: 0) {
             DisclosureGroup(isExpanded: $historyOpen) {
               history(house, room)
             } label: {
@@ -66,7 +75,7 @@ struct FieldworkRoomScreen: View {
             NavigationLink {
               RoomConnection(house: house, source: room, onSave: reload)
             } label: { actionRow("Connect area", subtitle: "Match a doorway with another scan", icon: "link") }
-            FieldworkRule()
+            }.padding(.horizontal, 14).padding(.vertical, 6).clarityCard().tint(Fieldwork.blue)
             Text("Photo detail measures useful photography on observed surfaces. It is not the percentage of the area scanned.")
               .font(.caption).foregroundStyle(Fieldwork.secondary)
           } else {
@@ -74,7 +83,7 @@ struct FieldworkRoomScreen: View {
             Button("Scan this area") { onCapture(house.id, room.zone, nil, room.id) }
               .buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
           }
-        }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 32)
+        }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 32)
       } else { ProgressView().padding(40) }
     }
     .background(Fieldwork.paper).foregroundStyle(Fieldwork.ink)
@@ -139,7 +148,7 @@ struct FieldworkRoomScreen: View {
       ForEach(Array(room.history.reversed().enumerated()), id: \.offset) { _, ref in
         VStack(alignment: .leading, spacing: 10) {
           Text(ref.capturedAt.formatted(date: .abbreviated, time: .shortened)).font(.subheadline.weight(.semibold))
-          if ref == room.active { Label("Active scan", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Fieldwork.orange) }
+          if ref == room.active { ClarityTag(text: "Active scan", color: Fieldwork.green) }
           ViewThatFits(in: .horizontal) {
             HStack { versionActions(house, room, ref) }
             VStack(alignment: .leading) { versionActions(house, room, ref) }

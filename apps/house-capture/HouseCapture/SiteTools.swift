@@ -243,6 +243,8 @@ struct SiteFile: Codable {
   var checklistSkip: [String]? = nil
   /// what the tape said for scan readings (SiteLevel id → "620" or "420 x 420")
   var tapeReadings: [String: String]? = nil
+  /// names from the walk video that were waved off in "Heard in the walk video" (OfficeExport.swift)
+  var heardDismissed: [String]? = nil
 }
 
 // MARK: - Openings to measure (said in the walk-around video)
@@ -352,6 +354,7 @@ struct ToMeasureSheet: View {
           Text("Tap Opening, aim at one corner of the opening and tap, then the opposite corner and tap. Pick which one it is before saving. Or type the tape size in the Site register.")
         }
       }
+      .clarityScreen()
       .navigationTitle("Still to measure")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
@@ -878,6 +881,10 @@ struct SiteHubScreen: View {
   @State private var mentions: [ToMeasure] = []
   @State private var measured: [MeasuredOpening] = []
   @State private var scanningObject = false
+  @State private var busyText = "Making the PDF…"
+  @State private var pickingOffice = false
+  @State private var officeName = OfficeFolder.name
+  @State private var officeDone: OfficeSender.Result?
 
   init(house: HouseProject, part: SiteHubPart = .all) {
     self.house = house
@@ -1024,8 +1031,27 @@ struct SiteHubScreen: View {
 
       if shows(.report) {
       Section {
+        Button { sendToOffice() } label: {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Send to office").font(.headline)
+              Text(store.site.jobNumber.isEmpty ? "Fill in the job number above first" : "Register, BoQ, photos, scans and Job Manager file into the job's 07 SITE folder")
+                .font(.caption).foregroundStyle(Fieldwork.secondary)
+            }
+          } icon: { Image(systemName: "paperplane.fill") }
+        }.disabled(store.site.jobNumber.trimmingCharacters(in: .whitespaces).isEmpty)
+        HStack {
+          Label("Office folder: " + officeName, systemImage: "folder").font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(1)
+          Spacer()
+          Button(OfficeFolder.isSet ? "Change" : "Pick") { pickingOffice = true }.font(.footnote.weight(.semibold))
+        }
+      } header: { Text("Office") } footer: {
+        Text("Pick the OneDrive folder that holds the job folders once (e.g. PROJECTS 2027). The app finds the folder starting with the job number and fills 07 SITE, 02 PHOTOS, 04 SCANS and 01 SITE PACK. It never overwrites a file.")
+      }
+      Section {
         Button { exportPDF() } label: { Label("Export PDF register", systemImage: "doc.richtext") }
         Button { exportBoQ() } label: { Label("Draft BoQ (CSV for the quote)", systemImage: "tablecells") }
+        Button { exportJobManager() } label: { Label("Job Manager file (quote, fix and drawing tasks)", systemImage: "list.bullet.clipboard") }
       } footer: {
         Text("The PDF has the register with photos, levels, condition summary and a draft bill of quantities. Prices are added at the office from the supplier list.")
       }
@@ -1059,12 +1085,22 @@ struct SiteHubScreen: View {
         measured = OpeningChecklist.measured(house: house, current: nil)
       }
     }
-    .overlay { if busy { ProgressView("Making the PDF…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+    .overlay { if busy { ProgressView(busyText).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
     .sheet(item: $adding) { kind in
       ItemEditor(store: store, item: EquipmentItem(id: SiteIO.newID(), tag: store.nextTag(kind), kind: kind))
     }
     .sheet(item: $editing) { item in ItemEditor(store: store, item: item) }
     .sheet(item: $share) { s in ShareSheet(items: [s.url]) }
+    .fileImporter(isPresented: $pickingOffice, allowedContentTypes: [.folder]) { r in
+      switch r {
+      case .success(let url):
+        do { try OfficeFolder.remember(url); officeName = OfficeFolder.name } catch { store.error = "That folder can't be remembered: " + error.localizedDescription }
+      case .failure(let e): store.error = e.localizedDescription
+      }
+    }
+    .alert("Sent to \(officeDone?.jobFolder ?? "")", isPresented: Binding(get: { officeDone != nil }, set: { if !$0 { officeDone = nil } })) {
+      Button("OK") { officeDone = nil }
+    } message: { Text(((officeDone?.written ?? []) + (officeDone?.skipped ?? [])).joined(separator: "\n")) }
     .alert("Something went wrong", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
       Button("OK") { store.error = nil }
     } message: { Text(store.error ?? "") }
@@ -1082,25 +1118,7 @@ struct SiteHubScreen: View {
   }
 
   /// what still has to be filled in for an item before it can be drawn and ordered
-  private func missingInfo(_ item: EquipmentItem) -> [String] {
-    var m: [String] = []
-    switch item.kind {
-    case .pump:
-      if item.value("Make").isEmpty || item.value("Model").isEmpty { m.append("nameplate") }
-      if item.value("Suction DN").isEmpty || item.value("Delivery DN").isEmpty { m.append("pipe sizes") }
-      if item.value("Plinth (mm)").isEmpty { m.append("plinth size") }
-    case .motor:
-      if item.value("Power (kW)").isEmpty { m.append("kW") }
-    case .valve, .fitting:
-      if item.value("DN").isEmpty || item.value("PN").isEmpty { m.append("size") }
-    case .pipe, .flowMeter:
-      if item.value("DN").isEmpty { m.append("size") }
-    default:
-      break
-    }
-    if item.photos.isEmpty { m.append("photo") }
-    return m
-  }
+  private func missingInfo(_ item: EquipmentItem) -> [String] { JobManagerExport.missing(item) }
 
   private func chip(_ title: String, on: Bool, warn: Bool = false, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {
@@ -1141,6 +1159,34 @@ struct SiteHubScreen: View {
         }.padding(.vertical, 2)
       }
       .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+    }
+    let heard = HeardItems.suggestions(store.site)
+    if !heard.isEmpty {
+      Section {
+        ForEach(heard) { h in
+          HStack(spacing: 10) {
+            Image(systemName: "waveform").foregroundStyle(Fieldwork.blue).frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(h.name).font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.ink).lineLimit(2)
+              if let t = h.time { Text("said at " + WalkVideoPlayer.clock(t)).font(.caption).foregroundStyle(Fieldwork.secondary) }
+            }
+            Spacer(minLength: 4)
+            Menu {
+              if let g = h.guess {
+                Button { addHeard(h, as: g) } label: { Label("Add as \(g.title.lowercased())", systemImage: g.symbol) }
+                Divider()
+              }
+              ForEach(EquipmentKind.allCases.filter { $0 != h.guess }) { k in
+                Button { addHeard(h, as: k) } label: { Label(k.title, systemImage: k.symbol) }
+              }
+              Divider()
+              Button("Not equipment", systemImage: "xmark", role: .destructive) { dismissHeard(h) }
+            } label: { Label("Add", systemImage: "plus.circle.fill").font(.subheadline.weight(.semibold)) }
+          }
+        }
+      } header: { Text("Heard in the walk video (\(heard.count))") } footer: {
+        Text("Things you named in the video that aren't in the register yet. Add makes the item with a photo from the video at that moment.")
+      }
     }
     if all.isEmpty {
       Section {
@@ -1221,6 +1267,55 @@ struct SiteHubScreen: View {
       busy = false
       if let url { share = SiteShare(url: url) } else { store.error = "The PDF couldn't be made." }
     }
+  }
+
+  private func addHeard(_ h: HeardItem, as kind: EquipmentKind) {
+    var item = EquipmentItem(id: SiteIO.newID(), tag: HeardItems.tag(in: h.name, kind: kind) ?? store.nextTag(kind), kind: kind)
+    item.location = h.name
+    if let dn = h.name.range(of: "(?i)\\bDN\\s*(\\d{2,4})", options: .regularExpression) {
+      item.values["DN"] = h.name[dn].filter(\.isNumber)
+    }
+    guard let t = h.time, SiteIO.isSafe(h.videoFile) else { editing = item; return }
+    busyText = "Taking the photo from the video…"; busy = true
+    let url = store.folder.appendingPathComponent(h.videoFile)
+    let base = item
+    Task {
+      var made = base
+      if let img = await HeardItems.frame(url, at: t), let name = store.savePhoto(img) { made.photos = [name] }
+      busy = false; busyText = "Making the PDF…"
+      editing = made
+    }
+  }
+
+  private func dismissHeard(_ h: HeardItem) {
+    var d = store.site.heardDismissed ?? []
+    d.append(h.name)
+    store.site.heardDismissed = d
+    store.save()
+  }
+
+  private func sendToOffice() {
+    guard let root = OfficeFolder.resolve() else { pickingOffice = true; return }
+    store.save()
+    busyText = "Sending to the office folder…"; busy = true
+    let site = store.site, lv = levels, h = house
+    Task {
+      let r = await Task.detached(priority: .userInitiated) { Result { try OfficeSender.send(house: h, site: site, levels: lv, root: root) } }.value
+      busy = false; busyText = "Making the PDF…"
+      store.site = SiteIO.load(store.houseURL)
+      switch r {
+      case .success(let res): officeDone = res
+      case .failure(let e):
+        store.error = e.localizedDescription + "\n\nIf OneDrive won't let the app write, pick the folder again (Change), or use Export PDF / Back up site and share to OneDrive."
+      }
+    }
+  }
+
+  private func exportJobManager() {
+    let name = (store.site.jobNumber.isEmpty ? "Site" : store.site.jobNumber) + " - Job Manager import.json"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    do { try JobManagerExport.json(site: store.site, house: house).write(to: url, options: .atomic); share = SiteShare(url: url) }
+    catch { store.error = error.localizedDescription }
   }
 
   private func exportBoQ() {
@@ -1477,6 +1572,7 @@ struct WalkVideosScreen: View {
         }
       }
     }
+    .clarityScreen()
     .navigationTitle("Walk-around video")
     .navigationBarTitleDisplayMode(.inline)
     .fullScreenCover(isPresented: $walking) {
@@ -1581,6 +1677,7 @@ struct WalkVideoPlayer: View {
         }
       }
     }
+    .clarityScreen()
     .navigationTitle(video.createdAt.formatted(date: .abbreviated, time: .shortened))
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
@@ -1656,6 +1753,7 @@ struct GrabbedFrameSheet: View {
           }
         }
       }
+      .clarityScreen()
       .navigationTitle("Frame at \(WalkVideoPlayer.clock(time))")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(nil) } } }
@@ -1987,6 +2085,7 @@ struct SlopeMeterSheet: View {
         Spacer()
       }
       .padding(.top, 16)
+      .clarityScreen()
       .navigationTitle("Slope")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", action: onClose) } }

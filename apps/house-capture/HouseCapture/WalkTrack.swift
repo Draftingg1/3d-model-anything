@@ -520,7 +520,8 @@ struct SitePlanScreen: View {
             ForEach(tracked) { v in Text(v.createdAt.formatted(date: .abbreviated, time: .shortened)).tag(v.id) }
           }.pickerStyle(.menu).padding(.top, 6)
         }
-        planCanvas(d).background(Color(white: 0.97)).clipShape(RoundedRectangle(cornerRadius: 12)).padding(12)
+        planCanvas(d).background(Color.white).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          .shadow(color: Fieldwork.ink.opacity(0.07), radius: 1.5, x: 0, y: 1).padding(12)
         List {
           Section("Items named in the video · tap to play that moment") {
             if d.pins.isEmpty { Text("No names placed yet. Say \u{201C}That is the …\u{201D} while pointing the cross at each item.").font(.footnote).foregroundStyle(.secondary) }
@@ -541,6 +542,7 @@ struct SitePlanScreen: View {
         ContentUnavailableView("The walk couldn't be read", systemImage: "exclamationmark.triangle")
       }
     }
+    .clarityScreen()
     .navigationTitle("Site plan")
     .navigationBarTitleDisplayMode(.inline)
     .sheet(item: $share) { s in ShareSheet(items: [s.url]) }
