@@ -106,7 +106,7 @@ struct HomeView: View {
               }
             }
             if !CaptureController.isSupported {
-              Text("Scanning requires an iPhone or iPad with LiDAR. Import an extracted area folder to view and share scans on this device.")
+              Text("This device has no LiDAR, so it can't scan areas. Everything else works: site register, equipment, photos, sketches, walk videos, report and Send to office.")
                 .font(.footnote).foregroundStyle(Fieldwork.secondary).padding(.vertical, 12)
             }
           }.padding(16).padding(.bottom, 8)
@@ -137,7 +137,7 @@ struct HomeView: View {
           newName = houses.isEmpty ? "" : ""
           naming = true
         } label: { Label("New site", systemImage: "plus") }
-          .buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
+          .buttonStyle(FieldworkButtonStyle())
           .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 10).background(Fieldwork.paper)
       }
       .navigationDestination(for: String.self) { id in

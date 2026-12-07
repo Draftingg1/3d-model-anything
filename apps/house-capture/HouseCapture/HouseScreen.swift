@@ -175,6 +175,10 @@ struct HouseScreen: View {
               ClarityTileLabel(title: "Scan object", systemImage: "cube.transparent")
             }.buttonStyle(ClarityTileButtonStyle(filled: false))
           }
+          if !CaptureController.isSupported {
+            Label("No LiDAR on this device: scan the areas with a LiDAR iPhone or iPad. Everything else works here.", systemImage: "info.circle")
+              .font(.caption).foregroundStyle(Fieldwork.secondary)
+          }
           HStack(spacing: 8) {
             ClarityStat(value: "\(house.rooms.count)", label: "Areas")
             Button { tab = .equipment } label: {
