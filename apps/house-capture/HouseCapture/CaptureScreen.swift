@@ -131,6 +131,9 @@ struct CaptureScreen: View {
       }
       Spacer()
       VStack(alignment: .trailing, spacing: 6) {
+        if scanning {
+          scanBar
+        } else {
         Button { withAnimation(.easeInOut(duration: 0.2)) { showDetails.toggle() } } label: {
           HStack(spacing: 6) {
             Text(scanning ? "\(controller.roomName) · \(controller.stats.percent)%" : "\(controller.rooms.count) area\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
@@ -167,6 +170,7 @@ struct CaptureScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(showDetails ? "Hide scan details" : "Show scan details")
+        }
         if showDetails {
         HStack(spacing: 10) {
           if scanning {
@@ -221,6 +225,61 @@ struct CaptureScreen: View {
     }
     .padding(.horizontal)
     .padding(.top, 8)
+  }
+
+  /// one dark bar while scanning: area, timer, photographed, memory, phone heat (tap for more detail)
+  private var scanBar: some View {
+    Button { withAnimation(.easeInOut(duration: 0.2)) { showDetails.toggle() } } label: {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("SCANNING").font(.caption2.weight(.semibold)).tracking(1.2).foregroundStyle(Fieldwork.headerText)
+            Text(controller.roomName).font(.headline).lineLimit(1)
+          }
+          Spacer(minLength: 4)
+          TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            Text(Self.clock(controller.scanSeconds(at: ctx.date))).font(.title3.weight(.bold).monospacedDigit())
+          }
+          .accessibilityLabel("Scanning time")
+          Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.caption.weight(.bold)).padding(.top, 6)
+        }
+        HStack(spacing: 6) {
+          scanTile("Photographed", "\(controller.stats.percent)%", controller.stats.percent >= 80 ? Fieldwork.mint : .white)
+          // memory used: iOS closes the app near 100 %; amber from 75 %, red from 85 %, the area saves itself at 90 %
+          scanTile("Memory", "\(controller.memoryPercent)%",
+                   controller.memoryPercent >= 85 ? Color(red: 1, green: 0.45, blue: 0.45) : (controller.memoryPercent >= 75 ? .orange : .white))
+          scanTile("Phone heat", controller.thermalLevel >= 3 ? "Hot" : (controller.thermalLevel >= 2 ? "Warm" : "OK"),
+                   controller.thermalLevel >= 3 ? Color(red: 1, green: 0.45, blue: 0.45) : (controller.thermalLevel >= 2 ? .orange : .white))
+        }
+      }
+      .foregroundStyle(.white)
+      .padding(10)
+      .frame(maxWidth: 420)
+      .background(Fieldwork.glass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityHint(showDetails ? "Hides scan details" : "Shows scan details")
+  }
+
+  private func scanTile(_ label: String, _ value: String, _ color: Color) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(label).font(.caption2).foregroundStyle(.white.opacity(0.75)).lineLimit(1).minimumScaleFactor(0.8)
+      Text(value).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(color)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 8).padding(.vertical, 5)
+    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+  }
+
+  private func controlTile(_ icon: String, _ text: String) -> some View {
+    VStack(spacing: 2) {
+      Image(systemName: icon).font(.system(size: 17, weight: .semibold))
+      Text(text).font(.system(size: 10, weight: .bold))
+    }
+    .foregroundStyle(.white)
+    .frame(width: 52, height: 52)
+    .background(Fieldwork.glass, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
   }
 
   /// Heading-up map: walls go green once a sharp photo sees them roughly head-on
@@ -407,25 +466,22 @@ struct CaptureScreen: View {
         }
         if controller.captureBudget.constrained { Text("Reducing background capture to keep scanning responsive.").font(.caption).foregroundStyle(.white) }
       }
-      HStack(spacing: 14) {
+      HStack(spacing: 10) {
         Spacer().frame(width: 52) // hold-to-talk mic sits here (FieldToolsOverlay)
-        Button(action: controller.pause) {
-          Image(systemName: "pause.fill")
-        }
-        .buttonStyle(.bordered)
+        Button(action: controller.pause) { controlTile("pause.fill", "Pause") }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Pause")
         shutter
-        Button { controller.nextSection() } label: {
-          VStack(spacing: 0) {
-            Image(systemName: "square.split.2x1").font(.system(size: 15, weight: .semibold))
-            Text("Next").font(.system(size: 9, weight: .bold))
-          }.frame(width: 34, height: 34)
+        Button { controller.nextSection() } label: { controlTile("square.split.2x1", "Next") }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Save this section and carry on scanning the next")
+        Button { checkingSave = true } label: {
+          Text(controller.quality.ready ? "Finish" : "Save")
+            .font(.headline).foregroundStyle(.white)
+            .frame(minWidth: 64, minHeight: 52).padding(.horizontal, 6)
+            .background(controller.quality.ready ? Fieldwork.green : Fieldwork.navy, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.bordered)
-        .accessibilityLabel("Save this section and carry on scanning the next")
-        Button(controller.quality.ready ? "Finish ✓" : "Save") { checkingSave = true }
-          .buttonStyle(.borderedProminent)
-          .tint(controller.quality.ready ? .green : .accentColor)
-          .controlSize(.large)
+        .buttonStyle(.plain)
       }
     }
     .padding(.horizontal)

@@ -2,14 +2,136 @@ import SwiftUI
 import SceneKit
 import simd
 
-/// Fieldwork: paper, ink, ruled sections and one purposeful accent.
+/// Clarity Site style (Dec 2026 redesign): navy header, white cards on light paper, one accent per meaning.
+/// Mock-ups: claude.ai artifact "Clarity Site app – new look mock-ups".
 enum Fieldwork {
-  static let paper = Color(red: 0.965, green: 0.972, blue: 0.984)
-  static let ink = Color(red: 0.10, green: 0.13, blue: 0.18)
-  static let secondary = Color(red: 0.37, green: 0.41, blue: 0.47)
-  static let orange = Color(red: 0.196, green: 0.341, blue: 0.549) // Clarity blue (name kept for the scan code)
-  static let rule = Color(red: 0.80, green: 0.83, blue: 0.87)
-  static let uiPaper = UIColor(red: 0.965, green: 0.972, blue: 0.984, alpha: 1)
+  static let paper = Color(red: 0.961, green: 0.969, blue: 0.980)      // #F5F7FA
+  static let ink = Color(red: 0.059, green: 0.090, blue: 0.165)        // #0F172A
+  static let secondary = Color(red: 0.278, green: 0.333, blue: 0.412)  // #475569
+  static let navy = Color(red: 0.118, green: 0.227, blue: 0.373)       // #1E3A5F headers, main buttons
+  static let blue = Color(red: 0.196, green: 0.341, blue: 0.549)       // #32578C links, selected
+  static let green = Color(red: 0.016, green: 0.471, blue: 0.341)      // #047857 done / good
+  static let amber = Color(red: 0.706, green: 0.325, blue: 0.035)      // #B45309 partly done
+  static let red = Color(red: 0.725, green: 0.110, blue: 0.110)        // #B91C1C missing
+  static let headerText = Color(red: 0.749, green: 0.816, blue: 0.902) // #BFD0E6 eyebrows on navy
+  static let mint = Color(red: 0.431, green: 0.906, blue: 0.718)       // #6EE7B7 "good" on dark
+  static let glass = Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.82) // dark panels over the camera
+  /// main accent (name kept for the scan code)
+  static let orange = navy
+  static let rule = Color(red: 0.894, green: 0.906, blue: 0.922)       // #E4E7EB
+  static let uiPaper = UIColor(red: 0.961, green: 0.969, blue: 0.980, alpha: 1)
+}
+
+/// white card: 14 pt corners, faint shadow
+struct ClarityCard: ViewModifier {
+  func body(content: Content) -> some View {
+    content
+      .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .shadow(color: Fieldwork.ink.opacity(0.07), radius: 1.5, x: 0, y: 1)
+  }
+}
+
+extension View {
+  func clarityCard() -> some View { modifier(ClarityCard()) }
+  /// navy navigation bar with white title and buttons (home and site screens)
+  func clarityNavyBar() -> some View {
+    self.toolbarBackground(Fieldwork.navy, for: .navigationBar)
+      .toolbarBackground(.visible, for: .navigationBar)
+      .toolbarColorScheme(.dark, for: .navigationBar)
+  }
+}
+
+struct ClaritySectionLabel: View {
+  let text: String
+  var body: some View {
+    Text(text.uppercased()).font(.footnote.weight(.semibold)).tracking(1)
+      .foregroundStyle(Fieldwork.secondary).padding(.leading, 4)
+  }
+}
+
+/// small pill on the navy header
+struct ClarityChip: View {
+  let text: String
+  var systemImage: String? = nil
+  var tint: Color = .white
+  var body: some View {
+    HStack(spacing: 6) {
+      if let systemImage { Image(systemName: systemImage).foregroundStyle(tint) }
+      Text(text).lineLimit(1)
+    }
+    .font(.footnote).foregroundStyle(.white)
+    .padding(.horizontal, 10).padding(.vertical, 5)
+    .background(Color.white.opacity(0.14), in: Capsule())
+  }
+}
+
+/// small coloured label: PUMP, 3D MODEL
+struct ClarityTag: View {
+  let text: String
+  var color: Color = Fieldwork.navy
+  var body: some View {
+    Text(text.uppercased()).font(.caption.weight(.bold)).tracking(0.5)
+      .foregroundStyle(color).padding(.horizontal, 8).padding(.vertical, 3)
+      .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+  }
+}
+
+/// big square-ish button: icon above the words
+struct ClarityTileButtonStyle: ButtonStyle {
+  var filled = true
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.body.weight(.semibold))
+      .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+      .padding(.horizontal, 14)
+      .foregroundStyle(filled ? Color.white : Fieldwork.navy)
+      .background(filled ? Fieldwork.navy : Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Fieldwork.navy, lineWidth: filled ? 0 : 1.5))
+      .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+  }
+}
+
+struct ClarityTileLabel: View {
+  let title: String
+  let systemImage: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Image(systemName: systemImage).font(.title2)
+      Text(title).multilineTextAlignment(.leading)
+    }
+  }
+}
+
+/// number + word, in a card
+struct ClarityStat: View {
+  let value: String
+  let label: String
+  var body: some View {
+    VStack(spacing: 2) {
+      Text(value).font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(Fieldwork.ink)
+      Text(label).font(.caption).foregroundStyle(Fieldwork.secondary).lineLimit(1).minimumScaleFactor(0.8)
+    }
+    .frame(maxWidth: .infinity).padding(.vertical, 10)
+    .clarityCard()
+    .accessibilityElement(children: .combine)
+  }
+}
+
+struct ClarityProgressBar: View {
+  let fraction: Double
+  var tint: Color = Fieldwork.green
+  var height: CGFloat = 8
+  var body: some View {
+    GeometryReader { g in
+      ZStack(alignment: .leading) {
+        Capsule().fill(Fieldwork.rule)
+        Capsule().fill(tint).frame(width: g.size.width * CGFloat(min(max(fraction, 0), 1)))
+      }
+    }
+    .frame(height: height)
+    .accessibilityHidden(true)
+  }
 }
 
 struct FieldworkButtonStyle: ButtonStyle {
@@ -18,11 +140,11 @@ struct FieldworkButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.body.weight(.semibold))
-      .frame(maxWidth: .infinity, minHeight: 52)
+      .frame(maxWidth: .infinity, minHeight: 54)
       .padding(.horizontal, 12)
       .foregroundStyle(filled ? Color.white : Fieldwork.orange)
-      .background(filled ? Fieldwork.orange : .clear, in: RoundedRectangle(cornerRadius: 12))
-      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Fieldwork.orange, lineWidth: filled ? 0 : 1))
+      .background(filled ? Fieldwork.orange : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Fieldwork.orange, lineWidth: filled ? 0 : 1))
       .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
   }
 }

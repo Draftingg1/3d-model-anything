@@ -30,6 +30,10 @@ struct HouseScreen: View {
   @State private var backingUp: URL?
   @State private var scanningObject = false
   @State private var backup: (text: String, ok: Bool) = ("", true)
+  /// the site register (job number, items, videos) and the before-you-leave list, for the dashboard
+  @State private var siteStore: SiteStore?
+  @State private var checklist: [ChecklistItem] = []
+  @State private var pipeCount: Int?
 
   var body: some View {
     Group {
@@ -41,10 +45,11 @@ struct HouseScreen: View {
     }
     .disabled(busy != nil)
     .background(Fieldwork.paper)
+    .tint(Fieldwork.blue)
     .foregroundStyle(Fieldwork.ink)
     .navigationTitle("")
+    .clarityNavyBar()
     .toolbar {
-      ToolbarItem(placement: .principal) { FieldworkEyebrow(text: "Clarity Site") }
       ToolbarItem(placement: .topBarTrailing) {
         if let house {
           Menu {
@@ -116,85 +121,137 @@ struct HouseScreen: View {
 
   private func list(_ house: HouseProject) -> some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0) {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(house.name).font(.largeTitle.weight(.bold)).tracking(-1)
-          Text("\(house.rooms.count) area\(house.rooms.count == 1 ? "" : "s")")
-            .font(.title3).foregroundStyle(Fieldwork.secondary)
-        }.padding(.top, 12).padding(.bottom, 28)
-        FieldworkRule()
-        SiteHubLink(house: house)
-        FieldworkRule()
-        Button { backUp(house) } label: {
+      VStack(alignment: .leading, spacing: 0) {
+        siteHeader(house)
+        LazyVStack(alignment: .leading, spacing: 14) {
+          checklistCard(house)
           HStack(spacing: 10) {
-            Image(systemName: backup.ok ? "checkmark.icloud" : "exclamationmark.icloud").foregroundStyle(backup.ok ? Color.green : Color.orange)
-            Text(backup.text).font(.subheadline).foregroundStyle(backup.ok ? Fieldwork.secondary : Color.orange)
-            Spacer()
-            Text("Back up").font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.orange)
-          }.padding(.vertical, 14)
-        }.buttonStyle(.plain)
-        FieldworkRule()
-        if house.rooms.isEmpty {
-          VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "viewfinder").font(.system(size: 42, weight: .ultraLight)).foregroundStyle(Fieldwork.orange)
-            Text("Every area starts here.").font(.title2.bold())
-            Text("Scan an area to save its shape, details and photos. Add the rest of the site whenever you're ready.")
-              .foregroundStyle(Fieldwork.secondary)
-          }.padding(.vertical, 40)
-        }
-        ForEach(Array(house.rooms.enumerated()), id: \.element.id) { number, room in
-          NavigationLink {
-            FieldworkRoomScreen(houseID: house.id, roomID: room.id, generation: generation, onCapture: onCapture)
-          } label: {
-            roomRow(house, room, number: number + 1)
-          }.buttonStyle(.plain)
-          .contextMenu {
-            Button("Rename", systemImage: "pencil") { newRoomName = room.name; renaming = room }
-            Button("Delete area", systemImage: "trash", role: .destructive) { deletingRoom = room }
+            Button { onCapture(house.id, nil, nil, nil) } label: {
+              ClarityTileLabel(title: "Scan an area", systemImage: "viewfinder")
+            }.buttonStyle(ClarityTileButtonStyle()).disabled(!CaptureController.isSupported)
+            Button { scanningObject = true } label: {
+              ClarityTileLabel(title: "Scan object", systemImage: "cube.transparent")
+            }.buttonStyle(ClarityTileButtonStyle(filled: false))
           }
-          FieldworkRule()
-        }
-        if !house.sessions.isEmpty {
-          DisclosureGroup {
-            VStack(alignment: .leading, spacing: 22) {
-              ForEach(house.sessions.sorted { $0.startedAt > $1.startedAt }) { session in
-                sessionRow(house, session)
-                FieldworkRule()
-              }
-            }.padding(.top, 18)
-          } label: {
-            Label("Sessions · \(house.sessions.count)", systemImage: "square.stack.3d.up")
-              .font(.subheadline).foregroundStyle(Fieldwork.secondary)
-          }.padding(.vertical, 24)
-        }
-        if !house.deletedRooms.isEmpty {
-          FieldworkRule()
-          DisclosureGroup {
-            ForEach(house.deletedRooms) { entry in
-              VStack(alignment: .leading, spacing: 12) {
-                Text(entry.room.name).font(.headline)
-                ViewThatFits(in: .horizontal) {
-                  HStack { trashActions(entry.id) }
-                  VStack(alignment: .leading) { trashActions(entry.id) }
+          HStack(spacing: 8) {
+            ClarityStat(value: "\(house.rooms.count)", label: "Areas")
+            ClarityStat(value: "\(siteStore?.site.items.count ?? 0)", label: "Items")
+            ClarityStat(value: pipeCount.map { "\($0)" } ?? "–", label: "Pipes")
+            ClarityStat(value: "\(siteStore?.site.videos.count ?? 0)", label: "Videos")
+          }
+          SiteHubLink(house: house).padding(.horizontal, 14).clarityCard()
+
+          ClaritySectionLabel(text: "Areas").padding(.top, 4)
+          if house.rooms.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+              Image(systemName: "viewfinder").font(.system(size: 36, weight: .light)).foregroundStyle(Fieldwork.navy)
+              Text("Every area starts here.").font(.title3.bold())
+              Text("Scan an area to save its shape, details and photos. Add the rest of the site whenever you're ready.")
+                .foregroundStyle(Fieldwork.secondary)
+            }.padding(18).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
+          } else {
+            VStack(spacing: 0) {
+              ForEach(Array(house.rooms.enumerated()), id: \.element.id) { number, room in
+                NavigationLink {
+                  FieldworkRoomScreen(houseID: house.id, roomID: room.id, generation: generation, onCapture: onCapture)
+                } label: {
+                  roomRow(house, room, number: number + 1)
+                }.buttonStyle(.plain)
+                .contextMenu {
+                  Button("Rename", systemImage: "pencil") { newRoomName = room.name; renaming = room }
+                  Button("Delete area", systemImage: "trash", role: .destructive) { deletingRoom = room }
                 }
-              }.padding(.vertical, 12)
-            }
-          } label: {
-            Label("Recently Deleted", systemImage: "trash").font(.subheadline).foregroundStyle(Fieldwork.secondary)
-          }.padding(.vertical, 24)
-        }
-      }.padding(.horizontal, 24).padding(.bottom, 20)
-    }
-    .safeAreaInset(edge: .bottom) {
-      HStack(spacing: 10) {
-        Button { onCapture(house.id, nil, nil, nil) } label: {
-          Label("Scan an area", systemImage: "viewfinder")
-        }.buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
-        Button { scanningObject = true } label: {
-          Label("Scan object", systemImage: "cube.transparent")
-        }.buttonStyle(FieldworkButtonStyle(filled: false))
+                if number < house.rooms.count - 1 { Divider().padding(.leading, 90) }
+              }
+            }.clarityCard()
+          }
+          if !house.sessions.isEmpty {
+            DisclosureGroup {
+              VStack(alignment: .leading, spacing: 18) {
+                ForEach(house.sessions.sorted { $0.startedAt > $1.startedAt }) { session in
+                  sessionRow(house, session)
+                  FieldworkRule()
+                }
+              }.padding(.top, 14)
+            } label: {
+              Label("Sessions · \(house.sessions.count)", systemImage: "square.stack.3d.up")
+                .font(.subheadline).foregroundStyle(Fieldwork.secondary)
+            }.padding(14).clarityCard()
+          }
+          if !house.deletedRooms.isEmpty {
+            DisclosureGroup {
+              ForEach(house.deletedRooms) { entry in
+                VStack(alignment: .leading, spacing: 12) {
+                  Text(entry.room.name).font(.headline)
+                  ViewThatFits(in: .horizontal) {
+                    HStack { trashActions(entry.id) }
+                    VStack(alignment: .leading) { trashActions(entry.id) }
+                  }
+                }.padding(.vertical, 10)
+              }
+            } label: {
+              Label("Recently Deleted", systemImage: "trash").font(.subheadline).foregroundStyle(Fieldwork.secondary)
+            }.padding(14).clarityCard()
+          }
+        }.padding(16).padding(.bottom, 12)
       }
-        .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 10).background(Fieldwork.paper)
+    }
+  }
+
+  /// navy block: job, site name, backup and datum
+  private func siteHeader(_ house: HouseProject) -> some View {
+    let site = siteStore?.site
+    let eyebrow = [site?.jobNumber ?? "", site?.client ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    return VStack(alignment: .leading, spacing: 10) {
+      if !eyebrow.isEmpty {
+        Text(eyebrow.uppercased()).font(.caption.weight(.semibold)).tracking(1.5).foregroundStyle(Fieldwork.headerText)
+      }
+      Text(house.name).font(.title.weight(.bold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { headerChips(house, site) }
+        VStack(alignment: .leading, spacing: 6) { headerChips(house, site) }
+      }
+    }
+    .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 20)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Fieldwork.navy)
+  }
+
+  @ViewBuilder private func headerChips(_ house: HouseProject, _ site: SiteFile?) -> some View {
+    Button { backUp(house) } label: {
+      ClarityChip(text: backup.text, systemImage: backup.ok ? "checkmark.icloud" : "exclamationmark.icloud",
+                  tint: backup.ok ? Fieldwork.mint : Color.orange)
+    }.buttonStyle(.plain).accessibilityHint("Back up the site to Files")
+    if let d = site?.datumName, !d.isEmpty {
+      ClarityChip(text: d, systemImage: "ruler")
+    }
+  }
+
+  /// "Before you leave": how much of the checklist is done and what is still missing
+  @ViewBuilder private func checklistCard(_ house: HouseProject) -> some View {
+    let done = checklist.filter(\.done).count
+    let todo = checklist.filter { !$0.done }.map(\.title)
+    let card = VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .firstTextBaseline) {
+        Text("Before you leave").font(.headline).foregroundStyle(Fieldwork.ink)
+        Spacer()
+        Text(checklist.isEmpty ? "…" : "\(done) of \(checklist.count)").font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.navy)
+        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Fieldwork.secondary)
+      }
+      ClarityProgressBar(fraction: checklist.isEmpty ? 0 : Double(done) / Double(checklist.count),
+                         tint: todo.isEmpty ? Fieldwork.green : Fieldwork.navy)
+      if !checklist.isEmpty {
+        Text(todo.isEmpty ? "Everything on the list is done." :
+             "Still to do: " + todo.prefix(3).joined(separator: " · ") + (todo.count > 3 ? " · \(todo.count - 3) more" : ""))
+          .font(.subheadline).foregroundStyle(todo.isEmpty ? Fieldwork.green : Fieldwork.secondary)
+          .multilineTextAlignment(.leading)
+      }
+    }
+    .padding(16).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
+    if let store = siteStore {
+      NavigationLink { SiteChecklistScreen(house: house, store: store) } label: { card }.buttonStyle(.plain)
+    } else {
+      card
     }
   }
 
@@ -205,32 +262,27 @@ struct HouseScreen: View {
 
   private func roomRow(_ house: HouseProject, _ room: HouseProject.Room, number: Int) -> some View {
     let folder = room.active.flatMap { house.session($0.session) }.map { house.bundle(for: $0).url }
-    return Group {
-      if typeSize.isAccessibilitySize {
-        VStack(alignment: .leading, spacing: 12) {
-          roomLabel(room, number: number)
-          FieldworkThumbnail(folder: folder, index: room.active?.index ?? 0).frame(height: 180)
-        }
-      } else {
-        HStack(spacing: 8) {
-          roomLabel(room, number: number).frame(maxWidth: .infinity, alignment: .leading)
-          FieldworkThumbnail(folder: folder, index: room.active?.index ?? 0).frame(width: 160, height: 160)
-          Image(systemName: "chevron.right").font(.caption).foregroundStyle(Fieldwork.secondary)
-        }
-      }
-    }.padding(.vertical, 18).contentShape(Rectangle())
+    return HStack(spacing: 12) {
+      FieldworkThumbnail(folder: folder, index: room.active?.index ?? 0)
+        .frame(width: 64, height: 52).background(Fieldwork.rule.opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      roomLabel(room, number: number).frame(maxWidth: .infinity, alignment: .leading)
+      Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Fieldwork.secondary)
+    }
+    .padding(.horizontal, 14).padding(.vertical, 10)
+    .contentShape(Rectangle())
   }
 
   private func roomLabel(_ room: HouseProject.Room, number: Int) -> some View {
-    VStack(alignment: .leading, spacing: 9) {
-      FieldworkEyebrow(text: String(format: "%02d", number))
+    VStack(alignment: .leading, spacing: 3) {
       Text(room.name).font(.headline).foregroundStyle(Fieldwork.ink)
       if let active = room.active {
-        Text(active.capturedAt.formatted(.dateTime.month(.abbreviated).day().year()))
-          .font(.system(.caption, design: .monospaced)).foregroundStyle(Fieldwork.secondary)
         if let detail = record(active)?.photographedPercent {
-          Text("\(detail)% photo detail").font(.caption).foregroundStyle(Fieldwork.secondary)
+          Text("\(detail)% photographed").font(.subheadline.weight(.medium))
+            .foregroundStyle(detail >= 85 ? Fieldwork.green : Fieldwork.amber)
         }
+        Text(active.capturedAt.formatted(.dateTime.day().month(.abbreviated).year()))
+          .font(.caption).foregroundStyle(Fieldwork.secondary)
       }
     }
   }
@@ -293,12 +345,19 @@ struct HouseScreen: View {
     }
     house = h
     backup = SiteBackup.status(h)
+    let store = SiteStore(houseURL: h.url, fallbackName: h.name)
+    siteStore = store
+    let site = store.site
     let snapshot = h
     Task.detached(priority: .userInitiated) {
       var out: [String: Manifest] = [:]
       for s in snapshot.sessions { out[s.id] = snapshot.bundle(for: s).manifest }
       let loaded = out
       await MainActor.run { manifests = loaded }
+      let list = SiteChecklist.make(house: snapshot, site: site)
+      await MainActor.run { checklist = list }
+      let pipes = SitePipes.list(house: snapshot).count
+      await MainActor.run { pipeCount = pipes }
     }
   }
 

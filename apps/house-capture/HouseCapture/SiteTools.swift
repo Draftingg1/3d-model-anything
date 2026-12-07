@@ -1043,6 +1043,27 @@ struct ItemEditor: View {
     NavigationStack {
       Form {
         Section {
+          VStack(alignment: .leading, spacing: 0) {
+            if let p = item.photos.first, let img = store.image(p) {
+              Image(uiImage: img).resizable().scaledToFill()
+                .frame(height: 150).frame(maxWidth: .infinity).clipped()
+                .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 6) {
+                ClarityTag(text: item.kind.title)
+                if item.model3D != nil { ClarityTag(text: "3D model", color: Fieldwork.green) }
+                if item.condition != .none && item.condition != .good { ClarityTag(text: item.condition.title, color: Fieldwork.amber) }
+              }
+              Text(item.summary.isEmpty ? item.tag : item.summary).font(.title3.weight(.bold)).foregroundStyle(Fieldwork.ink)
+              if !item.location.isEmpty {
+                Text(item.location).font(.subheadline).foregroundStyle(Fieldwork.secondary)
+              }
+            }.padding(14)
+          }
+          .listRowInsets(EdgeInsets())
+        }
+        Section {
           HStack {
             Text("Tag")
             Spacer()
@@ -1134,6 +1155,9 @@ struct ItemEditor: View {
           Button { plateMode = false; camera = .photo } label: { Label("Add photo", systemImage: "camera") }
         }
       }
+      .scrollContentBackground(.hidden)
+      .background(Fieldwork.paper)
+      .tint(Fieldwork.blue)
       .navigationTitle(item.tag)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
