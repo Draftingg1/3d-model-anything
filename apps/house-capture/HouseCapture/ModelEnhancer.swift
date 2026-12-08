@@ -22,6 +22,7 @@ import CoreML
 import CoreVideo
 import Foundation
 import ImageIO
+import os
 import simd
 
 // MARK: - The AI depth model
@@ -114,6 +115,8 @@ enum DepthAI {
 enum ModelEnhancer {
   static let voxel: Float = 0.008
   static let workW = 640
+  /// memory left (bytes) that Sharpen keeps free for building the mesh at the end
+  static let memoryReserve = 1_000 * 1_048_576
 
   struct Report: Codable {
     var date: Date
@@ -183,11 +186,7 @@ enum ModelEnhancer {
       }
     }
     let tmp = bundle.file("mesh/room-\(room)-fusing.ply")
-    let sem = DispatchSemaphore(value: 0)
-    var exported: Result<(vertices: Int, faces: Int), Error> = .failure(SiteError("Export didn't finish."))
-    fusion.exportPLY(to: tmp) { r in exported = r; sem.signal() }
-    sem.wait()
-    let counts = try exported.get()
+    let counts = try fusion.exportPLYAndRelease(to: tmp)
     guard counts.faces > 0 else { try? FileManager.default.removeItem(at: tmp); return }
     try? FileManager.default.removeItem(at: bundle.file(current(room)))
     try FileManager.default.moveItem(at: tmp, to: bundle.file(current(room)))
@@ -206,7 +205,7 @@ enum ModelEnhancer {
       return bundle.file(current(room))
     }()
     progress(0.01, "Reading the scan…")
-    let mesh = try PLYMesh.load(url: refURL)
+    var mesh: PLYMesh? = try PLYMesh.load(url: refURL)
     let photos = bundle.photos.filter { $0.room == room && $0.transform.count == 16 && $0.intrinsics.count == 9 }
     let frames = bundle.depthFrames.filter { $0.room == room && $0.transform.count == 16 && $0.intrinsics.count == 9 }
     guard !photos.isEmpty else { throw SiteError("This area has no photos to sharpen from.") }
@@ -224,12 +223,14 @@ enum ModelEnhancer {
     }
 
     // 2. every photo: AI depth fitted to the LiDAR, then fused with more weight
-    var used = 0
+    var used = 0, stoppedEarly = false
     for (k, p) in photos.enumerated() {
       if isCancelled() { throw CancellationError() }
       progress(0.27 + 0.6 * Double(k) / Double(photos.count), "AI depth: photo \(k + 1) of \(photos.count)")
+      // keep headroom for building the mesh: stop adding photos when the phone runs low
+      if os_proc_available_memory() < memoryReserve { stoppedEarly = true; break }
       try autoreleasepool {
-        guard let src = CGImageSourceCreateWithURL(bundle.file(p.file) as CFURL, nil),
+        guard let mesh, let src = CGImageSourceCreateWithURL(bundle.file(p.file) as CFURL, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return } // raw sensor orientation, like the intrinsics
         let ai = try DepthAI.run(cg)
         let s = Float(workW) / Float(p.width)
@@ -243,16 +244,15 @@ enum ModelEnhancer {
         used += 1
       }
     }
-    guard used > 0 else { throw SiteError("None of the photos could be read.") }
+    guard used > 0 else { throw SiteError(stoppedEarly ? "The phone is low on memory. Close other apps and try again." : "None of the photos could be read.") }
+
+    mesh = nil // free the reference mesh before building
+    if stoppedEarly { progress(0.87, "Phone memory low: using \(used) of \(photos.count) photos") }
 
     // 3. the new mesh
     progress(0.88, "Building the sharper model…")
     let tmp = bundle.file("mesh/room-\(room)-sharpening.ply")
-    let sem = DispatchSemaphore(value: 0)
-    var exported: Result<(vertices: Int, faces: Int), Error> = .failure(SiteError("Export didn't finish."))
-    fusion.exportPLY(to: tmp) { r in exported = r; sem.signal() }
-    sem.wait()
-    let counts = try exported.get()
+    let counts = try fusion.exportPLYAndRelease(to: tmp)
     guard counts.faces > 1000 else { try? fm.removeItem(at: tmp); throw SiteError("The sharper model came out empty; the original is kept.") }
 
     // 4. flat walls and floors

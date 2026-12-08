@@ -314,6 +314,66 @@ final class DepthFusion: @unchecked Sendable {
     }
   }
 
+  /// Low-memory export for after-the-scan meshes (fine mesh, Sharpen model): each block is meshed and
+  /// written into the shared vertex list straight away (no triangle soup per block, no SceneKit copies),
+  /// the TSDF blocks are freed before the file is written, and the file is streamed to disk in parts.
+  /// The fusion can't be used again afterwards.
+  func exportPLYAndRelease(to url: URL) throws -> (vertices: Int, faces: Int) {
+    try queue.sync { [self] in
+      var dict: [Int64: UInt32] = [:]
+      var positions: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = [], faces: [UInt32] = []
+      let q: Float = 1 / (vox * 0.25)
+      @inline(__always) func id(_ p: SIMD3<Float>, _ n: SIMD3<Float>) -> UInt32 {
+        let x = Int32((p.x * q).rounded()), y = Int32((p.y * q).rounded()), z = Int32((p.z * q).rounded())
+        let k = Self.key(x, y, z)
+        if let i = dict[k] { normals[Int(i)] += n; return i }
+        let i = UInt32(positions.count)
+        dict[k] = i; positions.append(p); normals.append(n)
+        return i
+      }
+      for k in Array(blocks.keys) {
+        autoreleasepool {
+          let (bx, by, bz) = Self.unkey(k)
+          var cache: [Int64: Block?] = [:]
+          let (vs, ns) = polygonize(bx, by, bz, &cache)
+          var i = 0
+          while i + 2 < vs.count {
+            let a = id(vs[i], ns[i]), c = id(vs[i + 1], ns[i + 1]), d = id(vs[i + 2], ns[i + 2])
+            if a != c, c != d, a != d { faces.append(a); faces.append(c); faces.append(d) }
+            i += 3
+          }
+        }
+      }
+      // the TSDF is no longer needed: free it before writing
+      dict = [:]
+      blocks.removeAll(); dirtyChunks.removeAll(); full = true
+
+      var header = "ply\nformat binary_little_endian 1.0\n"
+      header += "comment Clarity Site fused \(vox < Self.voxel ? "LiDAR + AI photo depth" : "LiDAR") mesh (TSDF \(vox) m), ARKit world space (meters, +Y up)\n"
+      header += "element vertex \(positions.count)\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\n"
+      header += "element face \(faces.count / 3)\nproperty list uchar uint vertex_indices\nend_header\n"
+      FileManager.default.createFile(atPath: url.path, contents: Data(header.utf8))
+      let h = try FileHandle(forWritingTo: url)
+      defer { try? h.close() }
+      try h.seekToEnd()
+      var buf = Data(); buf.reserveCapacity(1 << 20)
+      func put<T>(_ v: T) { withUnsafeBytes(of: v) { buf.append(contentsOf: $0) } }
+      func flush(_ force: Bool = false) throws { if force || buf.count >= 1 << 20 { try h.write(contentsOf: buf); buf.removeAll(keepingCapacity: true) } }
+      for i in positions.indices {
+        let p = positions[i]
+        var n = normals[i]; let l = simd_length(n); n = l > 0 ? n / l : SIMD3<Float>(0, 1, 0)
+        put(p.x); put(p.y); put(p.z); put(n.x); put(n.y); put(n.z)
+        try flush()
+      }
+      let nv = positions.count
+      positions = []; normals = []
+      var f = 0
+      while f + 2 < faces.count { put(UInt8(3)); put(faces[f]); put(faces[f + 1]); put(faces[f + 2]); f += 3; try flush() }
+      try flush(true)
+      return (nv, faces.count / 3)
+    }
+  }
+
   func reset() {
     queue.async { [self] in
       blocks.removeAll(); dirtyChunks.removeAll(); frames = 0; triangles = 0; full = false
