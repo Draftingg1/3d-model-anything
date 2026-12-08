@@ -182,7 +182,7 @@ struct FieldworkRoomScreen: View {
     guard let r = ModelEnhancer.report(bundle, room: index) else { return "Using the sharper model" }
     let walls = r.walls == 1 ? "1 wall" : "\(r.walls) walls"
     let floors = r.floors == 1 ? "1 floor" : "\(r.floors) floors"
-    return "\(r.photos) photos · \(walls) and \(floors) made flat · " + r.date.formatted(date: .abbreviated, time: .shortened)
+    return "\(r.photos) frames · \(walls) and \(floors) made flat · " + r.date.formatted(date: .abbreviated, time: .shortened)
   }
 
   private func sharpen(_ bundle: ScanBundle, _ index: Int) {
@@ -204,7 +204,7 @@ struct FieldworkRoomScreen: View {
       case .success(let r):
         sharpenTick += 1
         let took = "\(Int(r.seconds) / 60) min \(Int(r.seconds) % 60) s"
-        sharpenDone = "\(r.photos) photos and \(r.depthFrames) LiDAR frames used. \(r.walls) walls and \(r.floors) floors made flat. Took \(took).\n\nThe original is kept: tap Use original to go back."
+        sharpenDone = "\(r.photos) camera frames with LiDAR used. \(r.walls) walls and \(r.floors) floors made flat. Took \(took).\n\nThe original is kept: tap Use original to go back."
       case .failure(let e):
         if !(e is CancellationError) { error = e.localizedDescription }
       }

@@ -110,6 +110,78 @@ enum DepthAI {
   }
 }
 
+// MARK: - Prompt Depth Anything (LiDAR-prompted depth)
+
+/// Prompt Depth Anything small (Apache-2.0, github.com/DepthAnything/PromptDA), converted to Core ML at build time
+/// (tools/convert_promptda.py). Takes the 640×480 camera frame (resized to 630×476) plus the raw 256×192 LiDAR
+/// depth as a "prompt", and gives depth in metres at 630×476.
+enum PromptDepth {
+  static let name = "PromptDA"
+  static let W = 630, H = 476, LW = 256, LH = 192
+  static var modelURL: URL? {
+    Bundle.main.url(forResource: name, withExtension: "mlmodelc", subdirectory: "Models")
+      ?? Bundle.main.url(forResource: name, withExtension: "mlmodelc")
+  }
+  static var available: Bool { modelURL != nil }
+  private static let lock = NSLock()
+  private static var cached: MLModel?
+
+  static func model() throws -> MLModel {
+    lock.lock(); defer { lock.unlock() }
+    if let cached { return cached }
+    guard let url = modelURL else { throw SiteError("The AI depth model isn't in this build of the app.") }
+    let cfg = MLModelConfiguration()
+    cfg.computeUnits = .all
+    let m = try MLModel(contentsOf: url, configuration: cfg)
+    cached = m
+    return m
+  }
+
+  /// depth (metres, row-major W×H) for one camera frame and its LiDAR depth (LW×LH, metres)
+  static func run(_ image: CGImage, lidar: [Float]) throws -> [Float] {
+    let m = try model()
+    let img = try MLMultiArray(shape: [1, 3, NSNumber(value: H), NSNumber(value: W)], dataType: .float32)
+    var rgba = [UInt8](repeating: 0, count: W * H * 4)
+    let ok: Bool = rgba.withUnsafeMutableBytes { buf in
+      guard let ctx = CGContext(data: buf.baseAddress, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+      ctx.interpolationQuality = .high
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: W, height: H))
+      return true
+    }
+    guard ok else { throw SiteError("Couldn't read a camera frame.") }
+    let n = W * H
+    let ip = img.dataPointer.assumingMemoryBound(to: Float.self)
+    for i in 0..<n {
+      ip[i] = Float(rgba[i * 4]) / 255
+      ip[n + i] = Float(rgba[i * 4 + 1]) / 255
+      ip[2 * n + i] = Float(rgba[i * 4 + 2]) / 255
+    }
+    let pr = try MLMultiArray(shape: [1, 1, NSNumber(value: LH), NSNumber(value: LW)], dataType: .float32)
+    let pp = pr.dataPointer.assumingMemoryBound(to: Float.self)
+    for i in 0..<(LW * LH) { let v = i < lidar.count ? lidar[i] : 0; pp[i] = (v.isFinite && v > 0 && v < 10) ? v : 0 }
+    let out = try m.prediction(from: MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(multiArray: img),
+                                                                             "lidar": MLFeatureValue(multiArray: pr)]))
+    guard let arr = out.featureValue(for: "depth")?.multiArrayValue else { throw SiteError("The AI depth model gave no depth.") }
+    // read with the array's own strides (rows may be padded)
+    let st = arr.strides.map(\.intValue), sh = arr.shape.map(\.intValue)
+    guard sh.count == 4, sh[2] == H, sh[3] == W else { throw SiteError("The AI depth model gave an unexpected size.") }
+    var z = [Float](repeating: 0, count: n)
+    switch arr.dataType {
+    case .float16:
+      let p = arr.dataPointer.assumingMemoryBound(to: UInt16.self)
+      for y in 0..<H { for x in 0..<W { z[y * W + x] = Float(Float16(bitPattern: p[y * st[2] + x * st[3]])) } }
+    case .double:
+      let p = arr.dataPointer.assumingMemoryBound(to: Double.self)
+      for y in 0..<H { for x in 0..<W { z[y * W + x] = Float(p[y * st[2] + x * st[3]]) } }
+    default:
+      let p = arr.dataPointer.assumingMemoryBound(to: Float.self)
+      for y in 0..<H { for x in 0..<W { z[y * W + x] = p[y * st[2] + x * st[3]] } }
+    }
+    return z
+  }
+}
+
 // MARK: - The sharpen pass
 
 enum ModelEnhancer {
@@ -198,56 +270,39 @@ enum ModelEnhancer {
                   isCancelled: @escaping @Sendable () -> Bool) throws -> Report {
     let t0 = Date()
     let fm = FileManager.default
-    guard DepthAI.available else { throw SiteError("The AI depth model isn't in this build of the app.") }
-    // the LiDAR mesh is the reference (the original one, if this area was sharpened before)
-    let refURL: URL = {
-      for p in [backup(room), current(room), "mesh/room-\(room).ply"] where fm.fileExists(atPath: bundle.file(p).path) { return bundle.file(p) }
-      return bundle.file(current(room))
-    }()
+    guard PromptDepth.available else { throw SiteError("The AI depth model isn't in this build of the app.") }
     progress(0.01, "Reading the scan…")
-    var mesh: PLYMesh? = try PLYMesh.load(url: refURL)
-    let photos = bundle.photos.filter { $0.room == room && $0.transform.count == 16 && $0.intrinsics.count == 9 }
-    let frames = bundle.depthFrames.filter { $0.room == room && $0.transform.count == 16 && $0.intrinsics.count == 9 }
-    guard !photos.isEmpty else { throw SiteError("This area has no photos to sharpen from.") }
+    // every second LiDAR frame that has its camera picture saved with it
+    let frames = bundle.depthFrames.enumerated()
+      .filter { $0.element.room == room && $0.element.transform.count == 16 && $0.element.rgb != nil && ($0.element.rgbIntrinsics?.count ?? 0) == 9 }
+      .map(\.element)
+    let picked = frames.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
+    guard !picked.isEmpty else { throw SiteError("This area has no camera frames saved with its LiDAR, so it can't be sharpened.") }
     let fusion = DepthFusion(voxel: voxel, trunc: 0.035, maxBlocks: 120_000)
 
-    // 1. the LiDAR frames (every second one), as the base
-    let lidar = frames.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
-    for (k, f) in lidar.enumerated() {
-      if isCancelled() { throw CancellationError() }
-      if k % 10 == 0 { progress(0.02 + 0.25 * Double(k) / Double(max(1, lidar.count)), "LiDAR frames \(k + 1) of \(lidar.count)") }
-      guard let d = loadDepth(bundle, f) else { continue }
-      let i = f.intrinsics
-      fusion.integrate(depth: d.depth, conf: d.conf, width: f.width, height: f.height,
-                       fx: i[0], fy: i[4], cx: i[6], cy: i[7], pose: matrix(f.transform), weight: 1)
-    }
-
-    // 2. every photo: AI depth fitted to the LiDAR, then fused with more weight
+    // each frame: AI depth guided by its own LiDAR, cleaned against the LiDAR, then fused
     var used = 0, stoppedEarly = false
-    for (k, p) in photos.enumerated() {
+    for (k, f) in picked.enumerated() {
       if isCancelled() { throw CancellationError() }
-      progress(0.27 + 0.6 * Double(k) / Double(photos.count), "AI depth: photo \(k + 1) of \(photos.count)")
-      // keep headroom for building the mesh: stop adding photos when the phone runs low
+      if k % 5 == 0 { progress(0.02 + 0.85 * Double(k) / Double(picked.count), "AI depth: frame \(k + 1) of \(picked.count)") }
+      // keep headroom for building the mesh: stop adding frames when the phone runs low
       if os_proc_available_memory() < memoryReserve { stoppedEarly = true; break }
       try autoreleasepool {
-        guard let mesh, let src = CGImageSourceCreateWithURL(bundle.file(p.file) as CFURL, nil),
-              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return } // raw sensor orientation, like the intrinsics
-        let ai = try DepthAI.run(cg)
-        let s = Float(workW) / Float(p.width)
-        let W = workW, H = Int((Float(p.height) * s).rounded())
-        let fx = p.intrinsics[0] * s, fy = p.intrinsics[4] * s, cx = p.intrinsics[6] * s, cy = p.intrinsics[7] * s
-        let pose = matrix(p.transform)
-        let disp = resize(ai.v, ai.w, ai.h, W, H)
-        let ref = rasterDepth(mesh, pose: pose, fx: fx, fy: fy, cx: cx, cy: cy, w: W, h: H)
-        let z = guided(disp, ref, W, H)
-        fusion.integrate(depth: z, conf: nil, width: W, height: H, fx: fx, fy: fy, cx: cx, cy: cy, pose: pose, weight: 3)
+        guard let rgb = f.rgb, let K = f.rgbIntrinsics, let d = loadDepth(bundle, f),
+              let src = CGImageSourceCreateWithURL(bundle.file(rgb) as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+        let W = cg.width, H = cg.height
+        guard f.width == PromptDepth.LW, f.height == PromptDepth.LH else { return }
+        let ai = try PromptDepth.run(cg, lidar: d.depth)
+        let z = resize(ai, PromptDepth.W, PromptDepth.H, W, H)
+        let clean = cleanDepth(z, W, H, lidar: d.depth, conf: d.conf, lw: f.width, lh: f.height)
+        fusion.integrate(depth: clean, conf: nil, width: W, height: H, fx: K[0], fy: K[4], cx: K[6], cy: K[7],
+                         pose: matrix(f.transform), weight: 1)
         used += 1
       }
     }
-    guard used > 0 else { throw SiteError(stoppedEarly ? "The phone is low on memory. Close other apps and try again." : "None of the photos could be read.") }
-
-    mesh = nil // free the reference mesh before building
-    if stoppedEarly { progress(0.87, "Phone memory low: using \(used) of \(photos.count) photos") }
+    guard used > 0 else { throw SiteError(stoppedEarly ? "The phone is low on memory. Close other apps and try again." : "None of the camera frames could be read.") }
+    if stoppedEarly { progress(0.87, "Phone memory low: using \(used) of \(picked.count) frames") }
 
     // 3. the new mesh
     progress(0.88, "Building the sharper model…")
@@ -267,7 +322,7 @@ enum ModelEnhancer {
     }
     try fm.moveItem(at: tmp, to: bundle.file(current(room)))
     try? fm.removeItem(at: bundle.file("mesh/room-\(room)-fused-colors.bin"))
-    let r = Report(date: Date(), photos: used, depthFrames: lidar.count, planes: planes.0, floors: planes.1, walls: planes.2,
+    let r = Report(date: Date(), photos: used, depthFrames: used, planes: planes.0, floors: planes.1, walls: planes.2,
                    seconds: Date().timeIntervalSince(t0), vertices: counts.vertices, faces: counts.faces)
     let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted]
     try? enc.encode(r).write(to: bundle.file(reportFile(room)))
@@ -280,6 +335,34 @@ enum ModelEnhancer {
   static func matrix(_ t: [Float]) -> simd_float4x4 {
     simd_float4x4(columns: (SIMD4(t[0], t[1], t[2], t[3]), SIMD4(t[4], t[5], t[6], t[7]),
                             SIMD4(t[8], t[9], t[10], t[11]), SIMD4(t[12], t[13], t[14], t[15])))
+  }
+
+  /// Drops AI depth that can't be trusted: flying pixels at depth edges, pixels that disagree with the LiDAR
+  /// (2-4 cm where the LiDAR is confident, more where it isn't), and far-off pixels with no LiDAR at all.
+  static func cleanDepth(_ z: [Float], _ w: Int, _ h: Int, lidar: [Float], conf: [UInt8], lw: Int, lh: Int) -> [Float] {
+    var out = z
+    let r = 2
+    for y in 0..<h {
+      let ly = min(lh - 1, y * lh / h)
+      for x in 0..<w {
+        let i = y * w + x, v = z[i]
+        guard v > 0.25, v < 4 else { out[i] = 0; continue }
+        var lo = v, hi = v
+        for yy in max(0, y - r)...min(h - 1, y + r) {
+          for xx in max(0, x - r)...min(w - 1, x + r) { let q = z[yy * w + xx]; lo = min(lo, q); hi = max(hi, q) }
+        }
+        if hi - lo > 0.04 * v + 0.02 { out[i] = 0; continue }   // edge: flying pixel
+        let li = ly * lw + min(lw - 1, x * lw / w)
+        let zl = lidar[li], c = conf[li]
+        if zl.isFinite, zl > 0.2, zl < 5 {
+          let tol: Float = c >= 2 ? 0.04 + 0.02 * zl : 0.12 + 0.05 * zl
+          if abs(v - zl) > tol { out[i] = 0 }
+        } else if v >= 2 {
+          out[i] = 0
+        }
+      }
+    }
+    return out
   }
 
   /// a saved LiDAR frame: Float16 metres (raw DEFLATE in .f16z) + confidence

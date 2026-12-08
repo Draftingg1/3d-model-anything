@@ -50,10 +50,10 @@ struct SettingsScreen: View {
       }
 
       Section {
-        Label(DepthAI.available ? "AI depth model installed (Sharpen model)" : "AI depth model not in this build",
-              systemImage: DepthAI.available ? "checkmark.seal.fill" : "exclamationmark.triangle")
+        Label(PromptDepth.available ? "AI depth model installed (Sharpen model)" : "AI depth model not in this build",
+              systemImage: PromptDepth.available ? "checkmark.seal.fill" : "exclamationmark.triangle")
         Label(CaptureController.isSupported ? "LiDAR scanner: yes" : "LiDAR scanner: no (scanning areas is off)", systemImage: "sensor.tag.radiowaves.forward")
-        Label("Build 36", systemImage: "number")
+        Label("Build 37", systemImage: "number")
       } header: { Text("This device") }
     }
     .clarityScreen()
