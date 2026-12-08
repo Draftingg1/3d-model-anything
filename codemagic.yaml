@@ -27,6 +27,19 @@ workflows:
             curl -fsSL -o $P/Data/com.apple.CoreML/model.mlmodel $B/Data/com.apple.CoreML/model.mlmodel &&
             curl -fsSL -o $P/Data/com.apple.CoreML/weights/weight.bin $B/Data/com.apple.CoreML/weights/weight.bin &&
             xcrun coremlcompiler compile $P Models/ && ls -la Models Models/$M.mlmodelc ) || echo "AI depth model NOT added"
+      - name: Get the Prompt Depth Anything model (Sharpen model)
+        script: |
+          # Prompt Depth Anything small (Apache-2.0, github.com/DepthAnything/PromptDA): LiDAR-guided AI depth.
+          # Converted to Core ML here (convert_promptda.py) and compiled into the app's Models folder.
+          # If any step fails the app still builds; Sharpen model then says the model is missing.
+          cd apps/house-capture
+          mkdir -p Models
+          ( python3 -m venv /tmp/pda &&
+            /tmp/pda/bin/pip install -q "torch==2.7.0" "coremltools==9.0" numpy huggingface_hub &&
+            git clone -q --depth 1 https://github.com/DepthAnything/PromptDA.git /tmp/PromptDA &&
+            curl -fsSL -o /tmp/promptda_vits.ckpt https://huggingface.co/depth-anything/prompt-depth-anything-vits/resolve/main/model.ckpt &&
+            /tmp/pda/bin/python convert_promptda.py /tmp/PromptDA /tmp/promptda_vits.ckpt /tmp/PromptDA.mlpackage &&
+            xcrun coremlcompiler compile /tmp/PromptDA.mlpackage Models/ && ls -la Models/PromptDA.mlmodelc ) || echo "Prompt Depth Anything model NOT added"
       - name: Generate Xcode project
         script: |
           cd apps/house-capture
