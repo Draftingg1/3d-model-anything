@@ -885,7 +885,10 @@ struct SiteHubScreen: View {
   @State private var scanningObject = false
   @State private var busyText = "Making the PDF…"
   @State private var pickingOffice = false
-  @State private var officeName = OfficeFolder.name
+  @State private var officeName = OfficeTarget.name
+  @State private var msUser = MSAccount.user
+  @State private var msSignedIn = MSAccount.signedIn
+  @State private var pickingCloud = false
   @State private var officeDone: OfficeSender.Result?
   @ObservedObject private var queue = OfficeQueue.shared
   @State private var pickingJob = false
@@ -1046,7 +1049,7 @@ struct SiteHubScreen: View {
           } icon: { Image(systemName: "paperplane.fill") }
         }.disabled(store.site.jobNumber.trimmingCharacters(in: .whitespaces).isEmpty)
         officeStatus
-        Button { if OfficeFolder.isSet { pickingJob = true } else { pickingOffice = true } } label: {
+        Button { if OfficeTarget.isSet { pickingJob = true } else if MSAccount.signedIn { pickingCloud = true } else { pickingOffice = true } } label: {
           Label {
             VStack(alignment: .leading, spacing: 2) {
               Text(store.site.jobNumber.isEmpty ? "Pick the job on OneDrive" : "Job: " + store.site.jobNumber + (store.site.siteName.isEmpty ? "" : " – " + store.site.siteName))
@@ -1055,13 +1058,35 @@ struct SiteHubScreen: View {
             }
           } icon: { Image(systemName: "folder.badge.gearshape") }
         }
-        HStack {
-          Label("Office folder: " + officeName, systemImage: "folder").font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(1)
-          Spacer()
-          Button(OfficeFolder.isSet ? "Change" : "Pick") { pickingOffice = true }.font(.footnote.weight(.semibold))
+        if msSignedIn {
+          HStack {
+            Label(OneDriveRoot.ref.map { "OneDrive: " + $0.path } ?? "OneDrive: pick the jobs folder", systemImage: "cloud.fill")
+              .font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(2)
+            Spacer()
+            Button(OneDriveRoot.ref == nil ? "Pick" : "Change") { pickingCloud = true }.font(.footnote.weight(.semibold))
+          }
+          HStack {
+            Text(msUser ?? "Signed in with Microsoft").font(.caption).foregroundStyle(Fieldwork.secondary).lineLimit(1)
+            Spacer()
+            Button("Sign out", role: .destructive) { MSAccount.signOut(); msSignedIn = false; msUser = nil; officeName = OfficeTarget.name }.font(.caption.weight(.semibold))
+          }
+        } else {
+          Button { signInMicrosoft() } label: {
+            Label {
+              VStack(alignment: .leading, spacing: 2) {
+                Text("Sign in with Microsoft").font(.subheadline.weight(.semibold)).foregroundStyle(Fieldwork.ink)
+                Text("Send straight to the company OneDrive (your Clarity email)").font(.caption).foregroundStyle(Fieldwork.secondary)
+              }
+            } icon: { Image(systemName: "person.badge.key.fill") }
+          }
+          HStack {
+            Label("Files folder: " + officeName, systemImage: "folder").font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(1)
+            Spacer()
+            Button(OfficeFolder.isSet ? "Change" : "Pick") { pickingOffice = true }.font(.footnote.weight(.semibold))
+          }
         }
       } header: { Text("Office") } footer: {
-        Text("Pick the OneDrive folder that holds the job folders once (e.g. PROJECTS 2027). The app finds the folder starting with the job number and fills 07 SITE, 02 PHOTOS, 04 SCANS and 01 SITE PACK. It never overwrites a file. Register, photos and sketches go on any signal; the big scan zip waits for WiFi. No signal? Tap Send anyway: it all goes on its own later while the app is open.")
+        Text("Sign in with your Clarity Microsoft account once and pick the OneDrive folder that holds the job folders (e.g. 1-CLARITY › 1 - JOBS 2027). The app finds the folder starting with the job number and fills 07 SITE (register, BoQ), 01 SITE PACK, 02 PHOTOS, 04 SCANS and 05 SKETCHES. It never overwrites a file. Register, photos and sketches go on any signal; the big scan zip waits for WiFi. No signal? Tap Send anyway: it all goes on its own later while the app is open.")
       }
       Section {
         Button { exportPDF() } label: { Label("Export PDF register", systemImage: "doc.richtext") }
@@ -1107,10 +1132,13 @@ struct SiteHubScreen: View {
     .sheet(item: $editing) { item in ItemEditor(store: store, item: item) }
     .sheet(item: $share) { s in ShareSheet(items: [s.url]) }
     .sheet(isPresented: $pickingJob) { OfficeJobPicker(store: store, houseName: house.name) }
+    .sheet(isPresented: $pickingCloud) {
+      OneDriveFolderPicker { r in OneDriveRoot.ref = r; officeName = OfficeTarget.name }
+    }
     .fileImporter(isPresented: $pickingOffice, allowedContentTypes: [.folder]) { r in
       switch r {
       case .success(let url):
-        do { try OfficeFolder.remember(url); officeName = OfficeFolder.name } catch { store.error = "That folder can't be remembered: " + error.localizedDescription }
+        do { try OfficeFolder.remember(url); officeName = OfficeTarget.name } catch { store.error = "That folder can't be remembered: " + error.localizedDescription }
       case .failure(let e): store.error = e.localizedDescription
       }
     }
@@ -1338,8 +1366,19 @@ struct SiteHubScreen: View {
     store.save()
   }
 
+  private func signInMicrosoft() {
+    Task {
+      do {
+        try await MSAccount.signIn()
+        msSignedIn = MSAccount.signedIn
+        msUser = MSAccount.user
+        if OneDriveRoot.ref == nil { pickingCloud = true }
+      } catch { store.error = error.localizedDescription }
+    }
+  }
+
   private func sendToOffice() {
-    guard OfficeFolder.resolve() != nil else { pickingOffice = true; return }
+    guard OfficeTarget.current() != nil else { if MSAccount.signedIn { pickingCloud = true } else { pickingOffice = true }; return }
     store.save()
     OfficeQueue.shared.start()
     guard queue.online else {
@@ -1353,7 +1392,7 @@ struct SiteHubScreen: View {
       switch r {
       case .success(let res): officeDone = res
       case .failure(let e):
-        store.error = e.localizedDescription + "\n\nIt will be sent on its own when the phone has signal and the app is open (see Office). If OneDrive keeps refusing, pick the folder again (Change), or use Export PDF / Back up site and share to OneDrive."
+        store.error = e.localizedDescription + "\n\nIt will be sent on its own when the phone has signal and the app is open (see Office). If OneDrive keeps refusing, sign in again or pick the folder again (Change), or use Export PDF / Back up site and share to OneDrive."
       }
     }
   }
