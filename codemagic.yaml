@@ -14,6 +14,19 @@ workflows:
           xcodebuild -showsdks | grep -i iphoneos
       - name: Install XcodeGen
         script: brew install xcodegen
+      - name: Get the AI depth model (Sharpen model)
+        script: |
+          # Apple's Core ML Depth Anything V2 small (Apache-2.0), compiled into the app's Models folder.
+          # If the download fails the app still builds; Sharpen model then says the model is missing.
+          cd apps/house-capture
+          M=DepthAnythingV2SmallF16
+          B=https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main/$M.mlpackage
+          P=/tmp/$M.mlpackage
+          mkdir -p $P/Data/com.apple.CoreML/weights Models
+          ( curl -fsSL -o $P/Manifest.json $B/Manifest.json &&
+            curl -fsSL -o $P/Data/com.apple.CoreML/model.mlmodel $B/Data/com.apple.CoreML/model.mlmodel &&
+            curl -fsSL -o $P/Data/com.apple.CoreML/weights/weight.bin $B/Data/com.apple.CoreML/weights/weight.bin &&
+            xcrun coremlcompiler compile $P Models/ && ls -la Models Models/$M.mlmodelc ) || echo "AI depth model NOT added"
       - name: Generate Xcode project
         script: |
           cd apps/house-capture
