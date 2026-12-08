@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct FieldworkRoomScreen: View {
   let houseID: String
@@ -16,6 +17,13 @@ struct FieldworkRoomScreen: View {
   @State private var deleting = false
   @State private var deletingScan: HouseProject.RoomRef?
   @State private var historyOpen = false
+  @State private var sharpening = false
+  @State private var sharpenText = ""
+  @State private var sharpenFraction = 0.0
+  @State private var sharpenTick = 0
+  @State private var sharpenDone: String?
+  @State private var sharpenFlag = CancelFlag()
+  @State private var undoing = false
   private var room: HouseProject.Room? { house?.rooms.first { $0.id == roomID } }
 
   var body: some View {
@@ -39,7 +47,7 @@ struct FieldworkRoomScreen: View {
           .background(Fieldwork.navy, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
           if let active = room.active, let session = house.session(active.session) {
             FieldworkRoomPreview(source: source(house, room, session, active))
-              .id("\(active.session)/\(active.index)")
+              .id("\(active.session)/\(active.index)/\(sharpenTick)")
               .padding(12).clarityCard()
             let record = manifests[active.session]?.rooms.first { $0.index == active.index }
             HStack(spacing: 10) {
@@ -59,6 +67,7 @@ struct FieldworkRoomScreen: View {
               Text("Start in this area so the phone can recognize your surroundings.")
                 .font(.caption).foregroundStyle(Fieldwork.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
+            sharpenCard(house.bundle(for: session), active.index)
             VStack(alignment: .leading, spacing: 0) {
             DisclosureGroup(isExpanded: $historyOpen) {
               history(house, room)
@@ -115,9 +124,88 @@ struct FieldworkRoomScreen: View {
         deletingScan = nil
       }
     }
+    .alert("Model sharpened", isPresented: Binding(get: { sharpenDone != nil }, set: { if !$0 { sharpenDone = nil } })) {
+      Button("OK") { sharpenDone = nil }
+    } message: { Text(sharpenDone ?? "") }
+    .confirmationDialog("Go back to the original LiDAR model?", isPresented: $undoing, titleVisibility: .visible) {
+      Button("Use the original model", role: .destructive) {
+        if let house, let room, let active = room.active, let session = house.session(active.session) {
+          perform { try ModelEnhancer.undo(house.bundle(for: session), room: active.index) }
+          sharpenTick += 1
+        }
+      }
+    } message: { Text("The sharper model is removed. You can sharpen again at any time.") }
     .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
       Button("OK") { error = nil }
     } message: { Text(error ?? "") }
+  }
+
+  // MARK: AI sharpen
+
+  @ViewBuilder private func sharpenCard(_ bundle: ScanBundle, _ index: Int) -> some View {
+    let done = ModelEnhancer.isSharpened(bundle, room: index)
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 12) {
+        Image(systemName: "sparkles").font(.title3).foregroundStyle(Fieldwork.blue).frame(width: 28)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(done ? "Model sharpened with AI" : "Sharpen model (AI)").font(.headline)
+          Text(sharpenSummary(bundle, index, done: done)).font(.caption).foregroundStyle(Fieldwork.secondary)
+        }
+        Spacer(minLength: 0)
+      }
+      if sharpening {
+        ProgressView(value: sharpenFraction) { Text(sharpenText).font(.caption) }
+        Button("Stop", role: .cancel) { sharpenFlag.cancel() }.font(.caption.weight(.semibold))
+      } else if !DepthAI.available {
+        Text("This build doesn't have the AI depth model. Install the newest build.").font(.caption).foregroundStyle(Fieldwork.red)
+      } else {
+        HStack(spacing: 10) {
+          Button { sharpen(bundle, index) } label: {
+            Label(done ? "Sharpen again" : "Sharpen model", systemImage: "wand.and.stars").font(.subheadline.weight(.semibold))
+          }.buttonStyle(.borderedProminent).tint(Fieldwork.blue).disabled(busy)
+          if done {
+            Button("Use original") { undoing = true }.buttonStyle(.bordered).font(.subheadline)
+          }
+        }
+      }
+    }
+    .padding(14).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
+  }
+
+  private func sharpenSummary(_ bundle: ScanBundle, _ index: Int, done: Bool) -> String {
+    guard done else {
+      return "Uses the photos to add fine detail (grates, rods, flanges, edges) and makes walls and floors flat. A few minutes; keep the app open."
+    }
+    guard let r = ModelEnhancer.report(bundle, room: index) else { return "Using the sharper model" }
+    let walls = r.walls == 1 ? "1 wall" : "\(r.walls) walls"
+    let floors = r.floors == 1 ? "1 floor" : "\(r.floors) floors"
+    return "\(r.photos) photos · \(walls) and \(floors) made flat · " + r.date.formatted(date: .abbreviated, time: .shortened)
+  }
+
+  private func sharpen(_ bundle: ScanBundle, _ index: Int) {
+    let flag = CancelFlag()
+    sharpenFlag = flag
+    sharpening = true; sharpenFraction = 0; sharpenText = "Starting…"
+    UIApplication.shared.isIdleTimerDisabled = true
+    Task {
+      let result = await Task.detached(priority: .userInitiated) { () -> Result<ModelEnhancer.Report, Error> in
+        Result {
+          try ModelEnhancer.run(bundle: bundle, room: index, progress: { f, t in
+            Task { @MainActor in sharpenFraction = f; sharpenText = t }
+          }, isCancelled: { flag.isCancelled })
+        }
+      }.value
+      UIApplication.shared.isIdleTimerDisabled = false
+      sharpening = false
+      switch result {
+      case .success(let r):
+        sharpenTick += 1
+        let took = "\(Int(r.seconds) / 60) min \(Int(r.seconds) % 60) s"
+        sharpenDone = "\(r.photos) photos and \(r.depthFrames) LiDAR frames used. \(r.walls) walls and \(r.floors) floors made flat. Took \(took).\n\nThe original is kept: tap Use original to go back."
+      case .failure(let e):
+        if !(e is CancellationError) { error = e.localizedDescription }
+      }
+    }
   }
 
   private func metric(_ value: String, label: String) -> some View {

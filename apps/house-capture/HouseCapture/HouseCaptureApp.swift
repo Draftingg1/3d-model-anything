@@ -122,6 +122,9 @@ struct HomeView: View {
         ToolbarItem(placement: .topBarTrailing) {
           NavigationLink { AppHelpScreen() } label: { Image(systemName: "questionmark.circle").frame(width: 44, height: 44) }.accessibilityLabel("Help and privacy")
         }
+        ToolbarItem(placement: .topBarTrailing) {
+          NavigationLink { SettingsScreen() } label: { Image(systemName: "gearshape").frame(width: 44, height: 44) }.accessibilityLabel("Settings")
+        }
       }
       .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
         switch result {

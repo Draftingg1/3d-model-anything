@@ -22,6 +22,15 @@ final class DepthFusion: @unchecked Sendable {
     var normals: [SIMD3<Float>] = []
   }
 
+  /// this instance's grid (the live scan uses the defaults; the AI sharpen pass uses finer voxels)
+  let vox: Float
+  let trc: Float
+  let blockLimit: Int
+
+  init(voxel: Float = DepthFusion.voxel, trunc: Float = DepthFusion.trunc, maxBlocks: Int = DepthFusion.maxBlocks) {
+    vox = voxel; trc = trunc; blockLimit = maxBlocks
+  }
+
   private var blocks: [Int64: Block] = [:]
   private var dirtyChunks = Set<Int64>()
   private let queue = DispatchQueue(label: "depth-fusion", qos: .userInitiated)
@@ -90,14 +99,22 @@ final class DepthFusion: @unchecked Sendable {
   private func block(_ k: Int64, create: Bool) -> Block? {
     if let b = blocks[k] { return b }
     guard create, !full else { return nil }
-    if blocks.count >= Self.maxBlocks { full = true; return nil }
+    if blocks.count >= blockLimit { full = true; return nil }
     let b = Block()
     blocks[k] = b
     return b
   }
 
-  private func fuse(depth: [Float], conf: [UInt8], width w: Int, height h: Int, fx: Float, fy: Float, cx: Float, cy: Float, pose: simd_float4x4) {
-    let voxel = Self.voxel, inv = 1 / voxel, trunc = Self.trunc
+  /// Fuses one depth map that is already in memory (saved LiDAR frames, AI photo depth), on the caller's thread
+  /// via the fusion queue. `weight` scales how much it counts.
+  func integrate(depth: [Float], conf: [UInt8]?, width: Int, height: Int, fx: Float, fy: Float, cx: Float, cy: Float,
+                 pose: simd_float4x4, weight: Float = 1) {
+    let c = conf ?? [UInt8](repeating: 2, count: width * height)
+    queue.sync { fuse(depth: depth, conf: c, width: width, height: height, fx: fx, fy: fy, cx: cx, cy: cy, pose: pose, scale: weight) }
+  }
+
+  private func fuse(depth: [Float], conf: [UInt8], width w: Int, height h: Int, fx: Float, fy: Float, cx: Float, cy: Float, pose: simd_float4x4, scale: Float = 1) {
+    let voxel = vox, inv = 1 / voxel, trunc = trc
     let r0 = simd_make_float3(pose.columns.0), r1 = simd_make_float3(pose.columns.1), r2 = simd_make_float3(pose.columns.2)
     let cam = simd_make_float3(pose.columns.3)
     let step = voxel * 0.75
@@ -127,7 +144,7 @@ final class DepthFusion: @unchecked Sendable {
         guard d.isFinite, d > 0.25, d < 4.5, conf[i] >= 1 else { continue }
         let dc = SIMD3<Float>((Float(u) - cx) / fx, yy, -1)
         let dirw = r0 * dc.x + r1 * dc.y + r2 * dc.z
-        let wgt: Float = conf[i] >= 2 ? 1 : 0.5
+        let wgt: Float = (conf[i] >= 2 ? 1 : 0.5) * scale
         // the band around the surface
         var z = d - trunc
         while z <= d + trunc { update(cam + dirw * z, sdf: d - z, wgt: wgt, carve: false); z += step }
@@ -175,7 +192,7 @@ final class DepthFusion: @unchecked Sendable {
   private func polygonize(_ bx: Int32, _ by: Int32, _ bz: Int32, _ cache: inout [Int64: Block?]) -> ([SIMD3<Float>], [SIMD3<Float>]) {
     let (vals, wts) = sample(bx, by, bz, &cache)
     var verts: [SIMD3<Float>] = [], norms: [SIMD3<Float>] = []
-    let voxel = Self.voxel
+    let voxel = vox
     let origin = SIMD3<Float>(Float(bx), Float(by), Float(bz)) * (voxel * 8)
     @inline(__always) func at(_ x: Int, _ y: Int, _ z: Int) -> Int { (x * 9 + y) * 9 + z }
     let corner: [(Int, Int, Int)] = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
@@ -261,7 +278,7 @@ final class DepthFusion: @unchecked Sendable {
       buildDirty()
       var dict: [Int64: UInt32] = [:]
       var positions: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = [], faces: [UInt32] = []
-      let q: Float = 1 / (Self.voxel * 0.25)
+      let q: Float = 1 / (vox * 0.25)
       @inline(__always) func id(_ p: SIMD3<Float>, _ n: SIMD3<Float>) -> UInt32 {
         let x = Int32((p.x * q).rounded()), y = Int32((p.y * q).rounded()), z = Int32((p.z * q).rounded())
         let k = Self.key(x, y, z)
@@ -279,7 +296,7 @@ final class DepthFusion: @unchecked Sendable {
         }
       }
       var header = "ply\nformat binary_little_endian 1.0\n"
-      header += "comment Clarity Site fused LiDAR mesh (TSDF \(Self.voxel) m), ARKit world space (meters, +Y up)\n"
+      header += "comment Clarity Site fused \(vox < Self.voxel ? "LiDAR + AI photo depth" : "LiDAR") mesh (TSDF \(vox) m), ARKit world space (meters, +Y up)\n"
       header += "element vertex \(positions.count)\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\n"
       header += "element face \(faces.count / 3)\nproperty list uchar uint vertex_indices\nend_header\n"
       var data = Data(header.utf8)
