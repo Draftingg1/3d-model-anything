@@ -153,6 +153,47 @@ enum ModelEnhancer {
     try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: c.path)
   }
 
+  /// Areas scanned with "Fine on" off (the default since build 35) have no fine mesh yet: it is built
+  /// here from the saved LiDAR depth frames, after the scan, when the phone has memory to spare.
+  static func needsFineMesh(_ bundle: ScanBundle, room: Int) -> Bool {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: bundle.file(current(room)).path) || fm.fileExists(atPath: bundle.file(backup(room)).path) { return false }
+    return bundle.depthFrames.contains { $0.room == room }
+  }
+
+  private static let buildLock = NSLock()
+  private static var building = Set<String>()
+
+  static func buildFineMesh(bundle: ScanBundle, room: Int, progress: @escaping @Sendable (Double) -> Void) throws {
+    let key = bundle.url.path + "#\(room)"
+    buildLock.lock()
+    if building.contains(key) { buildLock.unlock(); return }
+    building.insert(key); buildLock.unlock()
+    defer { buildLock.lock(); building.remove(key); buildLock.unlock() }
+    let frames = bundle.depthFrames.filter { $0.room == room && $0.transform.count == 16 && $0.intrinsics.count == 9 }
+    guard !frames.isEmpty else { return }
+    let fusion = DepthFusion()
+    for (k, f) in frames.enumerated() {
+      if k % 10 == 0 { progress(0.9 * Double(k) / Double(frames.count)) }
+      autoreleasepool {
+        guard let d = loadDepth(bundle, f) else { return }
+        let i = f.intrinsics
+        fusion.integrate(depth: d.depth, conf: d.conf, width: f.width, height: f.height,
+                         fx: i[0], fy: i[4], cx: i[6], cy: i[7], pose: matrix(f.transform), weight: 1)
+      }
+    }
+    let tmp = bundle.file("mesh/room-\(room)-fusing.ply")
+    let sem = DispatchSemaphore(value: 0)
+    var exported: Result<(vertices: Int, faces: Int), Error> = .failure(SiteError("Export didn't finish."))
+    fusion.exportPLY(to: tmp) { r in exported = r; sem.signal() }
+    sem.wait()
+    let counts = try exported.get()
+    guard counts.faces > 0 else { try? FileManager.default.removeItem(at: tmp); return }
+    try? FileManager.default.removeItem(at: bundle.file(current(room)))
+    try FileManager.default.moveItem(at: tmp, to: bundle.file(current(room)))
+    progress(1)
+  }
+
   static func run(bundle: ScanBundle, room: Int,
                   progress: @escaping @Sendable (Double, String) -> Void,
                   isCancelled: @escaping @Sendable () -> Bool) throws -> Report {

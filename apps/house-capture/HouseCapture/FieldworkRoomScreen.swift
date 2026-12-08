@@ -24,6 +24,7 @@ struct FieldworkRoomScreen: View {
   @State private var sharpenDone: String?
   @State private var sharpenFlag = CancelFlag()
   @State private var undoing = false
+  @State private var buildingFine: Double?
   private var room: HouseProject.Room? { house?.rooms.first { $0.id == roomID } }
 
   var body: some View {
@@ -153,7 +154,9 @@ struct FieldworkRoomScreen: View {
         }
         Spacer(minLength: 0)
       }
-      if sharpening {
+      if let f = buildingFine {
+        ProgressView(value: f) { Text("Building the fine 3D model from the scan…").font(.caption) }
+      } else if sharpening {
         ProgressView(value: sharpenFraction) { Text(sharpenText).font(.caption) }
         Button("Stop", role: .cancel) { sharpenFlag.cancel() }.font(.caption.weight(.semibold))
       } else if !DepthAI.available {
@@ -162,7 +165,7 @@ struct FieldworkRoomScreen: View {
         HStack(spacing: 10) {
           Button { sharpen(bundle, index) } label: {
             Label(done ? "Sharpen again" : "Sharpen model", systemImage: "wand.and.stars").font(.subheadline.weight(.semibold))
-          }.buttonStyle(.borderedProminent).tint(Fieldwork.blue).disabled(busy)
+          }.buttonStyle(.borderedProminent).tint(Fieldwork.blue).disabled(busy || buildingFine != nil)
           if done {
             Button("Use original") { undoing = true }.buttonStyle(.bordered).font(.subheadline)
           }
@@ -262,12 +265,31 @@ struct FieldworkRoomScreen: View {
       let h = try HouseProject.load(id: houseID)
       guard h.rooms.contains(where: { $0.id == roomID }) else { dismiss(); return }
       house = h
+      buildFineIfNeeded(h)
       Task {
         let records = await Task.detached(priority: .utility) { h.sessions.reduce(into: [String: Manifest]()) { $0[$1.id] = h.bundle(for: $1).manifest } }.value
         manifests = records
       }
     } catch { self.error = error.localizedDescription }
   }
+  /// since build 35 the fine mesh isn't made during the scan (memory): make it now, once
+  private func buildFineIfNeeded(_ h: HouseProject) {
+    guard buildingFine == nil, let room = h.rooms.first(where: { $0.id == roomID }), let active = room.active,
+          let session = h.session(active.session) else { return }
+    let bundle = h.bundle(for: session), index = active.index
+    guard ModelEnhancer.needsFineMesh(bundle, room: index) else { return }
+    buildingFine = 0
+    Task {
+      let ok = await Task.detached(priority: .utility) { () -> Bool in
+        (try? ModelEnhancer.buildFineMesh(bundle: bundle, room: index, progress: { f in
+          Task { @MainActor in if buildingFine != nil { buildingFine = f } }
+        })) != nil
+      }.value
+      buildingFine = nil
+      if ok { sharpenTick += 1 }
+    }
+  }
+
   private func perform(_ action: () throws -> Void) {
     do { try action(); reload() } catch { self.error = error.localizedDescription }
   }

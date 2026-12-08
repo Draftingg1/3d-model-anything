@@ -172,7 +172,9 @@ struct ScanBundle {
     if let path = room.data { try copy(path) }
     if let mesh = room.mesh { try copy(mesh.file) }
     // the phone's 1.2 cm fine mesh and its photo colours (left out before build 20)
-    if let fused = room.fusedMesh, fm.fileExists(atPath: file(fused.file).path) { try copy(fused.file) }
+    // (built after the scan since build 35, so it may not be in the manifest)
+    let fusedFile = room.fusedMesh?.file ?? "mesh/room-\(index)-fused.ply"
+    if fm.fileExists(atPath: file(fusedFile).path) { try copy(fusedFile) }
     let fusedColors = "mesh/room-\(index)-fused-colors.bin"
     if fm.fileExists(atPath: file(fusedColors).path) { try copy(fusedColors) }
     for path in ["rooms/room-\(index)-mesh.usdz", "mesh/room-\(index)-colors.bin"] {

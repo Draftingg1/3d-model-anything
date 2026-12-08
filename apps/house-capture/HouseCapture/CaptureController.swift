@@ -112,7 +112,9 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   private var memoryStage = 0 // 0 fine, 1 warned at 75 %, 2 warned at 85 %, 3 auto-saved at 90 %
   /// on-phone 1.2 cm depth fusion (DepthFusion): shown live instead of ARKit's coarse mesh
   let fusion = DepthFusion()
-  @Published var fineMesh = true { didSet { scanView.fineMesh = fineMesh } }
+  /// Off by default since build 35: the fine 1.2 cm mesh is built after saving, from the saved depth
+  /// frames, so a whole pump station fits in memory. "Fine on" still shows it live (uses memory).
+  @Published var fineMesh = false { didSet { scanView.fineMesh = fineMesh } }
   @Published private(set) var fusionTriangles = 0
   @Published private(set) var fusionFull = false
   private var fusionFrameCounter = 0
@@ -908,7 +910,11 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     }
     // the phone's own 1.2 cm fused mesh, next to ARKit's
     let fusedFile = "mesh/room-\(index)-fused.ply"
-    let fused = await withCheckedContinuation { c in fusion.exportPLY(to: bundle.file(fusedFile)) { c.resume(returning: $0) } }
+    // live fusion only runs with "Fine on"; otherwise the area screen builds it from the saved depth frames
+    var fused: Result<(vertices: Int, faces: Int), Error> = .success((0, 0))
+    if fusion.frames > 0 {
+      fused = await withCheckedContinuation { c in fusion.exportPLY(to: bundle.file(fusedFile)) { c.resume(returning: $0) } }
+    }
     if case .success(let r) = fused, r.faces > 0 {
       record.fusedMesh = MeshRecord(file: fusedFile, anchors: 0, vertices: r.vertices, faces: r.faces)
       diagnostics.log("fused mesh: \(r.vertices) v \(r.faces) f from \(fusion.frames) depth frames", since: startedAt)
@@ -1233,8 +1239,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   }
 
   /// iOS closes an app that uses too much memory, and the room being scanned is lost. Once a
-  /// second: 75 % warns and stops the fine mesh growing, 85 % warns again, 90 % saves the room
-  /// on its own so nothing is lost (the next room carries on in the same world).
+  /// second: 65 % warns, 72 % warns again, 78 % saves the section on its own so nothing is lost
+  /// (the next section carries on in the same world). Saving needs memory too, so it starts with room to spare.
   private func checkMemory(now: CFTimeInterval) {
     guard now - lastMemoryCheck > 1, !closed else { return }
     lastMemoryCheck = now
@@ -1243,8 +1249,9 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     guard left > 0 || used > 0 else { return }
     let pct = Int((used / max(1, used + left) * 100).rounded())
     if pct != memoryPercent { memoryPercent = pct }
+    logMemory(now: now, used: used, left: left, pct: pct)
     guard phase == .scanning else { return }
-    if pct >= 90, memoryStage < 3 {
+    if pct >= 78, memoryStage < 3 {
       memoryStage = 3
       let age = roomStartedAt.map { Date().timeIntervalSince($0) } ?? 0
       if age < 20 {
@@ -1257,16 +1264,31 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       UINotificationFeedbackGenerator().notificationOccurred(.error)
       lastWarning = "Memory \(pct)% full: this section was saved so it isn't lost. Carrying on with the next section."
       nextSection()
-    } else if pct >= 85, memoryStage < 2 {
+    } else if pct >= 72, memoryStage < 2 {
       memoryStage = 2
       diagnostics.log("memory \(pct)%: second warning", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      lastWarning = "Memory \(pct)% full: tap Next section now. At 90% it saves the section itself."
-    } else if pct >= 75, memoryStage < 1 {
+      lastWarning = "Memory \(pct)% full: tap Next section now. At 78% it saves the section itself."
+    } else if pct >= 65, memoryStage < 1 {
       memoryStage = 1
       diagnostics.log("memory \(pct)%: first warning, fine mesh paused", since: startedAt)
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
       lastWarning = "Memory \(pct)% full: finish this part and tap Next section soon."
+    }
+  }
+
+  /// memory-log.csv in the session folder, every 5 s while capturing: survives the app being closed,
+  /// so a crash can be looked at afterwards
+  private var lastMemoryLog: CFTimeInterval = 0
+  private func logMemory(now: CFTimeInterval, used: Double, left: Double, pct: Int) {
+    guard now - lastMemoryLog > 5 else { return }
+    lastMemoryLog = now
+    let url = bundle.file("memory-log.csv")
+    let line = "\(Date().formatted(.iso8601)),\(phase),\(pct),\(Int(used)),\(Int(left)),\(photos.count),\(roomPhotoCount),\(depthRecorder.records.count),\(fusionTriangles)\n"
+    if let h = try? FileHandle(forWritingTo: url) {
+      _ = try? h.seekToEnd(); try? h.write(contentsOf: Data(line.utf8)); try? h.close()
+    } else {
+      try? Data(("time,phase,percent,usedMB,leftMB,photos,roomPhotos,depthFrames,fineTriangles\n" + line).utf8).write(to: url)
     }
   }
 
@@ -1489,7 +1511,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     let budget = captureBudget
     depthRecorder.consider(frame, room: roomIndex, camera: cameraControl.state(for: frame), interval: budget.depthInterval)
     fusionFrameCounter &+= 1
-    if fusionFrameCounter % 2 == 0, memoryPercent < 75 { fusion.integrate(frame) } // fine mesh stops growing first when memory is tight
+    if fineMesh, fusionFrameCounter % 2 == 0, memoryPercent < 60 { fusion.integrate(frame) } // live preview only; the saved fine mesh is rebuilt after the scan
     if frame.timestamp - lastEvaluate > budget.evaluationInterval {
       lastEvaluate = frame.timestamp
       engine.evaluate(view: Self.enginePhoto(frame: frame, sharpness: 1, depth: nil, room: roomIndex))
