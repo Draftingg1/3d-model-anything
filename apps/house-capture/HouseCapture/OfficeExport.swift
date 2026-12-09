@@ -104,6 +104,14 @@ enum OfficeSender {
     let wBoq = try await OfficeIO.put(boq, in: siteDir, as: "\(job) - DRAFT BOQ \(stamp).csv", rename: true) ?? ""
     written.append("07 SITE\\" + wBoq)
 
+    // readings (build 39): one CSV of every reading set so far
+    if let rcsv = Readings.csv(site) {
+      let rf = fm.temporaryDirectory.appendingPathComponent("readings-\(UUID().uuidString).csv")
+      try rcsv.write(to: rf, atomically: true, encoding: .utf8)
+      let wR = try await OfficeIO.put(rf, in: siteDir, as: "\(job) - READINGS \(stamp).csv", rename: true) ?? ""
+      written.append("07 SITE\\" + wR)
+    }
+
     // Job Manager import
     let jm = fm.temporaryDirectory.appendingPathComponent("jm-\(UUID().uuidString).json")
     try JobManagerExport.json(site: site, house: house).write(to: jm, options: .atomic)

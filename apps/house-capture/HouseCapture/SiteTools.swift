@@ -247,6 +247,11 @@ struct SiteFile: Codable {
   var heardDismissed: [String]? = nil
   /// scanned paper sketches from site (SiteSketches.swift)
   var sketches: [SiteSketch]? = nil
+  /// build 39 (SiteExtras.swift): GPS pins and access notes, readings, phone measurements, pipe runs
+  var location: SiteLocation? = nil
+  var readings: [ReadingSet]? = nil
+  var phoneMeasures: [PhoneMeasure]? = nil
+  var pipeRuns: [PipeRun]? = nil
 }
 
 // MARK: - Openings to measure (said in the walk-around video)
@@ -937,6 +942,7 @@ struct SiteHubScreen: View {
         TextField("Site name", text: $store.site.siteName)
         TextField("Client", text: $store.site.client)
       }
+      SiteLocationSection(store: store)
       }
       if shows(.video) {
       Section {
@@ -965,6 +971,7 @@ struct SiteHubScreen: View {
       } footer: { Text("Names you say in the video show up as quick picks when you add notes during the scan.") }
       }
 
+      if part == .equipment || part == .all { ReadingsSection(store: store) }
       if part == .equipment { equipmentSections }
 
       if part == .all {
@@ -990,6 +997,7 @@ struct SiteHubScreen: View {
       }
 
       if shows(.measure) {
+      PhoneMeasureSection(store: store)
       SketchesSection(store: store)
       if !mentions.isEmpty {
         Section {
@@ -1984,6 +1992,16 @@ enum SiteReport {
         add("Repair \(i.tag): \(i.action)", 1, "item", i.tag)
       }
     }
+    // pipe runs measured with the phone (centreline lengths, fittings counted)
+    for r in site.pipeRuns ?? [] {
+      let dn = r.dn.isEmpty ? "" : "DN\(r.dn) "
+      let mat = r.material.isEmpty ? "" : r.material + " "
+      add("\(dn)\(mat)pipe", r.totalM, "m", r.title)
+      if r.count(.bend) > 0 { add("\(dn)90° bend", Double(r.count(.bend)), "no", r.title) }
+      if r.count(.valve) > 0 { add("\(dn)valve", Double(r.count(.valve)), "no", r.title) }
+      if r.count(.tee) > 0 { add("\(dn)equal tee", Double(r.count(.tee)), "no", r.title) }
+      if r.count(.flange) > 0 { add("\(dn)flange / end", Double(r.count(.flange)), "no", r.title) }
+    }
     return order.map { k in
       let c = counts[k]!
       let q = c.0 == c.0.rounded() ? String(Int(c.0)) : String(format: "%.1f", c.0)
@@ -2036,6 +2054,11 @@ enum SiteReport {
         y += draw(site.siteName.isEmpty ? "Site" : site.siteName, margin, y, 500, attrs(18, .semibold, blue)) + 6
         if !site.jobNumber.isEmpty { y += draw("Job \(site.jobNumber)", margin, y, 500, attrs(13)) + 4 }
         if !site.client.isEmpty { y += draw("Client: \(site.client)", margin, y, 500, attrs(13)) + 4 }
+        if let l = site.location {
+          if let st = l.station { y += draw("Station GPS: \(st.text)", margin, y, 500, attrs(11)) + 3 }
+          if let g = l.gate { y += draw("Gate GPS: \(g.text)", margin, y, 500, attrs(11)) + 3 }
+          if !l.access.isEmpty { y += draw("Access: \(l.access)", margin, y, 500, attrs(11)) + 3 }
+        }
         y += draw(Date().formatted(date: .long, time: .omitted), margin, y, 500, attrs(12, .regular, grey)) + 24
         for k in EquipmentKind.allCases {
           let n = items.filter { $0.kind == k }.count

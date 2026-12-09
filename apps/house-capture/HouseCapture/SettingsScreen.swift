@@ -51,7 +51,7 @@ struct SettingsScreen: View {
 
       Section {
         Label(CaptureController.isSupported ? "LiDAR scanner: yes" : "LiDAR scanner: no (scanning areas is off)", systemImage: "sensor.tag.radiowaves.forward")
-        Label("Build 38", systemImage: "number")
+        Label("Build 39", systemImage: "number")
       } header: { Text("This device") }
     }
     .clarityScreen()
