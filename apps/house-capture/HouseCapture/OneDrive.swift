@@ -450,6 +450,24 @@ enum OfficeIO {
       return try await Graph.upload(src, to: r, as: name, rename: rename)
     }
   }
+
+  /// build 42: copies a file that is already in `from` into `to` without sending it again.
+  /// OneDrive copies it on Microsoft's side (finishes a few seconds to minutes later); a local folder copies on the phone.
+  static func copy(_ name: String, from: OfficeDir, to: OfficeDir) async throws -> String {
+    switch (from, to) {
+    case (.local(let a), .local):
+      return try await put(a.appendingPathComponent(name), in: to, as: name, rename: true) ?? name
+    case (.cloud(let a), .cloud(let b)):
+      var parent: [String: Any] = ["id": b.id]
+      if let d = b.drive { parent["driveId"] = d }
+      let (d, c) = try await Graph.request("POST", a.api + ":/" + Graph.enc(name) + ":/copy?@microsoft.graph.conflictBehavior=rename",
+                                           body: try JSONSerialization.data(withJSONObject: ["parentReference": parent, "name": name] as [String: Any]))
+      guard c == 202 || (200..<300).contains(c) else { throw SiteError("OneDrive couldn't copy the zip (\(c)): " + String(decoding: d.prefix(200), as: UTF8.self)) }
+      return name
+    default:
+      throw SiteError("The two folders aren't in the same place")
+    }
+  }
 }
 
 // MARK: - Pick the jobs folder on OneDrive

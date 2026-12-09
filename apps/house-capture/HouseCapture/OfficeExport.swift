@@ -148,10 +148,11 @@ enum OfficeSender {
     defer { FolderZipper.removeArchive(zip) }
     let wZip = try await OfficeIO.put(zip, in: scanDir, as: zip.lastPathComponent, rename: true) ?? zip.lastPathComponent
     written.append("07 SITE\\04 SCANS\\" + wZip)
-    // build 41: the same zip for the civils side (labels, tape and still-needed list ride inside it)
+    // the same zip for the civils side (labels, tape and still-needed list ride inside it)
     do {
       let civDir = try await OfficeIO.ensure("06 CIVILS", in: siteDir)
-      let wCiv = try await OfficeIO.put(zip, in: civDir, as: zip.lastPathComponent, rename: true) ?? zip.lastPathComponent
+      // build 42: sent once (04 SCANS); OneDrive copies it here itself, so nothing goes up twice
+      let wCiv = try await OfficeIO.copy(wZip, from: scanDir, to: civDir)
       written.append("07 SITE\\06 CIVILS\\" + wCiv)
     } catch {
       skipped.append("07 SITE\\06 CIVILS zip failed: \(error.localizedDescription). Send again to retry.")
