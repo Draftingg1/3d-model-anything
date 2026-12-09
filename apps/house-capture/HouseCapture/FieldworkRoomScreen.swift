@@ -68,7 +68,8 @@ struct FieldworkRoomScreen: View {
               Text("Start in this area so the phone can recognize your surroundings.")
                 .font(.caption).foregroundStyle(Fieldwork.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            sharpenCard(house.bundle(for: session), active.index)
+            modelCard(house.bundle(for: session), active.index)
+            HandDrawingsCard(house: house, areaID: room.id, areaName: room.name)
             VStack(alignment: .leading, spacing: 0) {
             DisclosureGroup(isExpanded: $historyOpen) {
               history(house, room)
@@ -143,36 +144,20 @@ struct FieldworkRoomScreen: View {
 
   // MARK: AI sharpen
 
-  @ViewBuilder private func sharpenCard(_ bundle: ScanBundle, _ index: Int) -> some View {
-    let done = ModelEnhancer.isSharpened(bundle, room: index)
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 12) {
-        Image(systemName: "sparkles").font(.title3).foregroundStyle(Fieldwork.blue).frame(width: 28)
-        VStack(alignment: .leading, spacing: 3) {
-          Text(done ? "Model sharpened with AI" : "Sharpen model (AI)").font(.headline)
-          Text(sharpenSummary(bundle, index, done: done)).font(.caption).foregroundStyle(Fieldwork.secondary)
-        }
-        Spacer(minLength: 0)
+  /// Sharpen model was taken out (build 38): it never beat the LiDAR model. Shown only while the fine
+  /// model is being built, or for an area that was sharpened before, so it can go back to the original.
+  @ViewBuilder private func modelCard(_ bundle: ScanBundle, _ index: Int) -> some View {
+    if let f = buildingFine {
+      ProgressView(value: f) { Text("Building the fine 3D model from the scan…").font(.caption) }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
+    } else if ModelEnhancer.isSharpened(bundle, room: index) {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("This area uses an AI-sharpened model").font(.headline)
+        Text("The original LiDAR model is kept and is usually better.").font(.caption).foregroundStyle(Fieldwork.secondary)
+        Button("Use original") { undoing = true }.buttonStyle(.borderedProminent).tint(Fieldwork.blue).font(.subheadline)
       }
-      if let f = buildingFine {
-        ProgressView(value: f) { Text("Building the fine 3D model from the scan…").font(.caption) }
-      } else if sharpening {
-        ProgressView(value: sharpenFraction) { Text(sharpenText).font(.caption) }
-        Button("Stop", role: .cancel) { sharpenFlag.cancel() }.font(.caption.weight(.semibold))
-      } else if !DepthAI.available {
-        Text("This build doesn't have the AI depth model. Install the newest build.").font(.caption).foregroundStyle(Fieldwork.red)
-      } else {
-        HStack(spacing: 10) {
-          Button { sharpen(bundle, index) } label: {
-            Label(done ? "Sharpen again" : "Sharpen model", systemImage: "wand.and.stars").font(.subheadline.weight(.semibold))
-          }.buttonStyle(.borderedProminent).tint(Fieldwork.blue).disabled(busy || buildingFine != nil)
-          if done {
-            Button("Use original") { undoing = true }.buttonStyle(.bordered).font(.subheadline)
-          }
-        }
-      }
+      .padding(14).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
     }
-    .padding(14).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
   }
 
   private func sharpenSummary(_ bundle: ScanBundle, _ index: Int, done: Bool) -> String {

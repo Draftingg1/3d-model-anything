@@ -930,14 +930,16 @@ struct FieldToolsOverlay: View {
             .padding(.leading, 16)
             .padding(.bottom, 14)
         }
+        // live tool banners sit just above the bottom bar, clear of the scanning header (which can be tall)
         VStack {
+          Spacer()
           if tools.listening || !tools.transcript.isEmpty && pressing {
             Text(tools.transcript.isEmpty ? "Listening… say the measurement" : tools.transcript)
               .font(.headline)
               .padding(12)
               .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
               .foregroundStyle(.white)
-              .padding(.top, 56)
+              .padding(.top, 6)
               .padding(.horizontal, 12)
           }
           if let live = tools.livePipe {
@@ -951,7 +953,7 @@ struct FieldToolsOverlay: View {
             .padding(12)
             .padding(.vertical, -2)
             .background(Color(red: 0.06, green: 0.43, blue: 0.34).opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.top, 56)
+            .padding(.top, 6)
             .padding(.horizontal, 12)
           }
           if let live = tools.liveTape {
@@ -965,7 +967,7 @@ struct FieldToolsOverlay: View {
             .padding(12)
             .padding(.vertical, -2)
             .background(Color.indigo.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.top, 56)
+            .padding(.top, 6)
             .padding(.horizontal, 12)
           }
           if let live = tools.liveOpen {
@@ -979,7 +981,7 @@ struct FieldToolsOverlay: View {
             .padding(12)
             .padding(.vertical, -2)
             .background(Color(red: 0.196, green: 0.341, blue: 0.549).opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
-            .padding(.top, 56)
+            .padding(.top, 6)
             .padding(.horizontal, 12)
           }
           if let m = tools.message {
@@ -992,8 +994,8 @@ struct FieldToolsOverlay: View {
               .padding(.top, 8)
               .padding(.horizontal, 12)
           }
-          Spacer()
         }
+        .padding(.bottom, 250)
       }
     }
     .animation(.easeInOut(duration: 0.2), value: tools.listening)

@@ -425,6 +425,13 @@ final class SiteStore: ObservableObject {
 
   var folder: URL { SiteIO.folder(houseURL) }
 
+  /// re-read the site file (another screen may have added hand drawings since this one opened)
+  func reload() {
+    var s = SiteIO.load(houseURL)
+    if s.siteName.isEmpty { s.siteName = site.siteName }
+    site = s
+  }
+
   func save() {
     do { try SiteIO.save(site, houseURL) } catch { self.error = "Couldn't save: \(error.localizedDescription)" }
   }
