@@ -363,7 +363,7 @@ struct ReadingSheet: View {
         }
       }
       .fullScreenCover(isPresented: $camera) {
-        CameraPicker { img in
+        PlainCamera { img in
           camera = false
           if let img { photo = img }
         }.ignoresSafeArea()

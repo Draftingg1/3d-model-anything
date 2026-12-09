@@ -208,7 +208,7 @@ struct SketchesSection: View {
 
 // MARK: - Adding hand drawings (scan, camera, photo library, Files)
 
-struct CameraPicker: UIViewControllerRepresentable {
+struct PlainCamera: UIViewControllerRepresentable {
   var onDone: (UIImage?) -> Void
   func makeUIViewController(context: Context) -> UIImagePickerController {
     let v = UIImagePickerController()
@@ -219,8 +219,8 @@ struct CameraPicker: UIViewControllerRepresentable {
   func updateUIViewController(_ vc: UIImagePickerController, context: Context) {}
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-    let parent: CameraPicker
-    init(_ p: CameraPicker) { parent = p }
+    let parent: PlainCamera
+    init(_ p: PlainCamera) { parent = p }
     func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
       parent.onDone(info[.originalImage] as? UIImage)
     }
@@ -262,7 +262,7 @@ struct SketchAdder: View {
       .ignoresSafeArea()
     }
     .fullScreenCover(isPresented: $camera) {
-      CameraPicker { img in
+      PlainCamera { img in
         camera = false
         if let img { add(source: "photo") { try SketchStore.save([img], title: title(), siteFolder: store.folder) } }
       }.ignoresSafeArea()
