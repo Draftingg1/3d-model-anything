@@ -314,21 +314,46 @@ enum Graph {
       try fh.seek(toOffset: UInt64(offset))
       let chunk = try fh.read(upToCount: part) ?? Data()
       if chunk.isEmpty { break }
-      var r = URLRequest(url: upURL)
-      r.httpMethod = "PUT"
-      r.timeoutInterval = 300
-      r.setValue("bytes \(offset)-\(offset + chunk.count - 1)/\(size)", forHTTPHeaderField: "Content-Range")
-      r.httpBody = chunk
-      let (d, resp) = try await URLSession.shared.data(for: r)
-      let c = (resp as? HTTPURLResponse)?.statusCode ?? 0
+      // build 41: each part is retried (no signal for a moment); after a failed part the server is asked
+      // where to carry on, so a big zip resumes instead of starting again
+      var d = Data(), c = 0, tries = 0
+      while true {
+        var r = URLRequest(url: upURL)
+        r.httpMethod = "PUT"
+        r.timeoutInterval = 300
+        r.setValue("bytes \(offset)-\(offset + chunk.count - 1)/\(size)", forHTTPHeaderField: "Content-Range")
+        r.httpBody = chunk
+        do {
+          let (rd, resp) = try await URLSession.shared.data(for: r)
+          d = rd; c = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+          d = Data(); c = -1
+        }
+        if (200..<300).contains(c) || c == 409 || tries >= 5 { break }
+        tries += 1
+        try await Task.sleep(nanoseconds: UInt64(tries) * 2_000_000_000)
+        if let next = await nextExpected(upURL), next != offset { break }
+      }
       if c == 409 { return nil }
-      guard (200..<300).contains(c) else { throw fail(d, c) }
+      if !(200..<300).contains(c) {
+        if let next = await nextExpected(upURL), next > offset, next < size { offset = next; continue }
+        if c == -1 { throw SiteError("The scan zip upload stopped at \(offset / 1_048_576) of \(size / 1_048_576) MB (no signal). Send again to carry on.") }
+        throw fail(d, c)
+      }
       offset += chunk.count
       if c == 200 || c == 201 {
         return ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["name"] as? String ?? name
       }
     }
     return name
+  }
+
+  /// where an upload session wants the next byte (nil when the session can't be read)
+  private static func nextExpected(_ upURL: URL) async -> Int? {
+    guard let (d, resp) = try? await URLSession.shared.data(from: upURL), (resp as? HTTPURLResponse)?.statusCode == 200,
+          let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+          let r = (o["nextExpectedRanges"] as? [String])?.first, let n = Int(r.split(separator: "-").first ?? "") else { return nil }
+    return n
   }
 }
 

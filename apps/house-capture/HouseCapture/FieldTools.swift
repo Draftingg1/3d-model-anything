@@ -201,6 +201,8 @@ final class FieldTools: ObservableObject {
   private var tapeTask: Task<Void, Never>?
 
   private weak var controller: CaptureController?
+  /// build 41: "label <type> [tag]" said into the mic labels what the cross points at
+  var onVoiceLabel: ((LabelType, String?) -> Void)?
   private let speech: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "en-ZA")) ?? SFSpeechRecognizer()
   private let audio = AVAudioEngine()
   private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -412,6 +414,12 @@ final class FieldTools: ObservableObject {
     task = nil
     request = nil
     let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let (type, tag) = LabelType.parse(text), let onVoiceLabel {
+      pendingShot = nil
+      transcript = ""
+      onVoiceLabel(type, tag)
+      return
+    }
     draft = Draft(kind: .voice, text: text, shot: pendingShot)
     pendingShot = nil
   }
@@ -872,9 +880,13 @@ struct FieldToolsOverlay: View {
   @State private var showMore = false
   @ObservedObject private var pointMode = PointMode.shared
 
+  @StateObject private var labeler: Labeler
+
   init(controller: CaptureController) {
     self.controller = controller
     _tools = StateObject(wrappedValue: FieldTools(controller: controller))
+    _labeler = StateObject(wrappedValue: Labeler(houseURL: controller.house.url, houseName: controller.house.name,
+                                                 zone: controller.plan.zoneID, session: controller.plan.sessionID))
   }
 
   private var active: Bool { controller.phase == .scanning && !controller.paused }
@@ -891,7 +903,7 @@ struct FieldToolsOverlay: View {
               toolButton("circle.circle", label: "Pipe", on: pointMode.armed == .pipe) { tools.armPipe() }
               toolButton("ruler", label: "Level") { tools.markLevel() }
               toolButton("level", label: "Slope") { tools.showingSlope = true }
-              toolButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Label") { tools.readLabel() }
+              toolButton(tools.reading ? "hourglass" : "text.viewfinder", label: "Read text") { tools.readLabel() }
                 .disabled(tools.reading)
               toolButton("rectangle.dashed", label: "Opening", on: pointMode.armed == .opening) { tools.armOpening() }
               toolButton(tools.checking ? "hourglass" : "exclamationmark.magnifyingglass", label: "Gaps") { tools.checkGaps() }
@@ -926,7 +938,9 @@ struct FieldToolsOverlay: View {
         // hold-to-talk, bottom left beside the pause button
         VStack {
           Spacer()
-          HStack { micButton; Spacer() }
+          LabelStrip(labeler: labeler) { LabelAim.now(controller.arSession) }
+            .padding(.bottom, 6)
+          HStack(spacing: 10) { micButton; LabelButton(labeler: labeler); Spacer() }
             .padding(.leading, 16)
             .padding(.bottom, 14)
         }
@@ -1000,6 +1014,10 @@ struct FieldToolsOverlay: View {
     }
     .animation(.easeInOut(duration: 0.2), value: tools.listening)
     .animation(.easeInOut(duration: 0.2), value: toolsOpen)
+    .onAppear {
+      let session = controller.arSession
+      tools.onVoiceLabel = { [weak labeler] type, tag in labeler?.label(type, tag: tag, aim: LabelAim.now(session), voice: true) }
+    }
     .sheet(item: $tools.draft) { draft in
       NoteDraftSheet(draft: draft, context: tools.picks(for: draft.kind), onSave: { tools.saveDraft(text: $0, datumLevel: $1) }, onCancel: { tools.draft = nil })
         .presentationDetents([.medium, .large])

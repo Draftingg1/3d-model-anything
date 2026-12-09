@@ -148,6 +148,14 @@ enum OfficeSender {
     defer { FolderZipper.removeArchive(zip) }
     let wZip = try await OfficeIO.put(zip, in: scanDir, as: zip.lastPathComponent, rename: true) ?? zip.lastPathComponent
     written.append("07 SITE\\04 SCANS\\" + wZip)
+    // build 41: the same zip for the civils side (labels, tape and still-needed list ride inside it)
+    do {
+      let civDir = try await OfficeIO.ensure("06 CIVILS", in: siteDir)
+      let wCiv = try await OfficeIO.put(zip, in: civDir, as: zip.lastPathComponent, rename: true) ?? zip.lastPathComponent
+      written.append("07 SITE\\06 CIVILS\\" + wCiv)
+    } catch {
+      skipped.append("07 SITE\\06 CIVILS zip failed: \(error.localizedDescription). Send again to retry.")
+    }
     SiteBackup.markDone(house)
     } else {
       written.append("07 SITE\\04 SCANS: the scan zip waits for WiFi")
@@ -484,7 +492,7 @@ enum OfficeJobs {
     "04 MODEL/INVENTOR", "04 MODEL/STEP",
     "05 ISSUED/CURRENT/01 GA", "05 ISSUED/CURRENT/02 MANUFACTURING", "05 ISSUED/CURRENT/03 JOINT SETS", "05 ISSUED/SUPERSEDED",
     "06 LISTS",
-    "07 SITE/01 SITE PACK", "07 SITE/02 PHOTOS", "07 SITE/03 AS-BUILT MARK-UPS", "07 SITE/04 SCANS", "07 SITE/05 SKETCHES",
+    "07 SITE/01 SITE PACK", "07 SITE/02 PHOTOS", "07 SITE/03 AS-BUILT MARK-UPS", "07 SITE/04 SCANS", "07 SITE/05 SKETCHES", "07 SITE/06 CIVILS",
     "99 ARCHIVE",
   ]
 
@@ -549,7 +557,7 @@ enum OfficeJobs {
     2027 job folder layout:
     00 ADMIN · 01 QUOTES (01 FROM SUPPLIERS, 02 TO CLIENT) · 02 DATA SHEETS · 03 DRAWINGS (01 GA, 02 PIPE MANUFACTURING, 03 SHEET METAL\\DXF, 04 JOINT SETS)
     04 MODEL (INVENTOR, STEP) · 05 ISSUED (CURRENT, SUPERSEDED) · 06 LISTS
-    07 SITE: 01 SITE PACK, 02 PHOTOS, 03 AS-BUILT MARK-UPS, 04 SCANS (site zip from the phone), 05 SKETCHES (scanned site sketches)
+    07 SITE: 01 SITE PACK, 02 PHOTOS, 03 AS-BUILT MARK-UPS, 04 SCANS (site zip from the phone), 05 SKETCHES (scanned site sketches), 06 CIVILS (site zip with labels and tape)
     99 ARCHIVE
     """
     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("how-\(UUID().uuidString).txt")

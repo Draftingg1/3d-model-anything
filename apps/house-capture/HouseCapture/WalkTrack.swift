@@ -94,9 +94,21 @@ final class WalkRecorder: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     location.desiredAccuracy = kCLLocationAccuracyBest
   }
 
-  func start() {
+  /// build 41: nil = no zone map to line up with; false = still finding the scans; true = lined up
+  @Published var linedUp: Bool?
+  private var usesMap = false
+
+  func start(worldMap: ARWorldMap? = nil) {
     let c = ARWorldTrackingConfiguration()
-    c.worldAlignment = .gravityAndHeading
+    if let worldMap {
+      // line the walk up with the zone's scans (same frame as Continue), so labels land on scanned things
+      c.worldAlignment = .gravity
+      c.initialWorldMap = worldMap
+      usesMap = true
+      linedUp = false
+    } else {
+      c.worldAlignment = .gravityAndHeading
+    }
     c.planeDetection = [.horizontal, .vertical]
     if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { c.frameSemantics.insert(.sceneDepth) }
     session.run(c, options: [.resetTracking, .removeExistingAnchors])
@@ -120,6 +132,7 @@ final class WalkRecorder: NSObject, ObservableObject, ARSessionDelegate, CLLocat
       self.firstTime = nil
       self.track = WalkTrackFile()
       self.track.startedAt = Date()
+      self.track.headingAligned = !self.usesMap
       DispatchQueue.main.async { self.recording = true }
     }
   }
@@ -192,6 +205,7 @@ final class WalkRecorder: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     let ok: Bool
     if case .normal = state { ok = true } else { ok = false }
     if ok != tracking { DispatchQueue.main.async { self.tracking = ok; self.status = ok ? "Tracking" : "Finding position · move slowly" } }
+    if usesMap, ok, linedUp == false { DispatchQueue.main.async { self.linedUp = true } }
     guard recording else { return }
     let ts = frame.timestamp
     if firstTime == nil {
@@ -288,10 +302,14 @@ private struct ARPreview: UIViewRepresentable {
 }
 
 struct WalkRecordScreen: View {
+  /// the site (build 41: labels and lining up with the zone's scans); nil = plain tracked walk
+  var houseURL: URL? = nil
   /// merged video + track, or nil when cancelled
   let onDone: (URL?, WalkTrackFile?) -> Void
   @StateObject private var rec = WalkRecorder()
   @State private var saving = false
+  @State private var labeler: Labeler?
+  @State private var zoneName: String?
 
   var body: some View {
     ZStack {
@@ -333,9 +351,41 @@ struct WalkRecordScreen: View {
       }
       if saving { ProgressView("Saving the video…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) }
     }
-    .onAppear { rec.start() }
+    .overlay(alignment: .bottom) {
+      if let labeler {
+        VStack(spacing: 6) {
+          LabelStrip(labeler: labeler) { LabelAim.now(rec.session) }
+          HStack { LabelButton(labeler: labeler); Spacer() }.padding(.leading, 16)
+        }
+        .padding(.bottom, 130)
+      }
+    }
+    .overlay(alignment: .top) {
+      if let l = rec.linedUp {
+        Text(l ? "Lined up with the scans of \(zoneName ?? "the site")" : "Finding the scans of \(zoneName ?? "the site")… walk past something you scanned. Recording still works, but the walk won't line up.")
+          .font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+          .foregroundStyle(.white).padding(8)
+          .background((l ? Color.green : Color.orange).opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+          .padding(.top, 64).padding(.horizontal, 24)
+      }
+    }
+    .onChange(of: rec.linedUp) { _, l in labeler?.linedUp = l }
+    .task { await startWithZone() }
     .onChange(of: rec.memoryPercent) { _, p in if p >= 90 && rec.recording { stop() } }
     .statusBarHidden()
+  }
+
+  /// line up with the zone scanned last (its saved world map), then start the camera
+  private func startWithZone() async {
+    guard let houseURL, let house = try? HouseProject.load(url: houseURL) else { rec.start(); return }
+    let zone = house.zones.filter { $0.worldMap != nil }.max { ($0.worldMapUpdatedAt ?? .distantPast) < ($1.worldMapUpdatedAt ?? .distantPast) }
+    let l = Labeler(houseURL: houseURL, houseName: house.name, zone: zone?.id, session: "walk-" + SiteIO.newID(), src: "walk")
+    labeler = l
+    guard let zone, let url = house.worldMapURL(zone: zone) else { rec.start(); return }
+    zoneName = zone.name
+    let map = await Task.detached(priority: .userInitiated) { try? WorldMapFile.load(url) }.value
+    l.linedUp = map == nil ? nil : false
+    rec.start(worldMap: map)
   }
 
   private func stop() {

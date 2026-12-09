@@ -949,6 +949,18 @@ struct SiteHubScreen: View {
             }
           } icon: { Image(systemName: c.allSatisfy { $0.done } ? "checkmark.seal.fill" : "checklist").foregroundStyle(c.allSatisfy { $0.done } ? Color.green : Color.orange) }
         }
+        NavigationLink {
+          StillNeededScreen(house: house, store: store)
+        } label: {
+          let n = StillNeeded.openCount(house: house, site: store.site)
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Still needed").font(.headline)
+              Text(n == 0 ? "Nothing open · labels and tape done" : "\(n) open · tape, labels, depths, unlabelled things")
+                .font(.caption).foregroundStyle(n == 0 ? Color.green : Color.orange)
+            }
+          } icon: { Image(systemName: n == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle").foregroundStyle(n == 0 ? Color.green : Color.orange) }
+        }
       }
       Section("Job") {
         TextField("Job number (e.g. J2513)", text: $store.site.jobNumber).textInputAutocapitalization(.characters)
@@ -1070,7 +1082,14 @@ struct SiteHubScreen: View {
         Button { sendToOffice() } label: {
           Label {
             VStack(alignment: .leading, spacing: 2) {
-              Text("Send to office").font(.headline)
+              HStack(spacing: 6) {
+                Text("Send to office").font(.headline)
+                let open = StillNeeded.openCount(house: house, site: store.site)
+                if open > 0 {
+                  Text("\(open) still needed").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 2).background(Color.orange, in: Capsule())
+                }
+              }
               Text(store.site.jobNumber.isEmpty ? "Pick the job below first" : "Register, BoQ, photos, sketches, scans and Job Manager file into the job's 07 SITE folder")
                 .font(.caption).foregroundStyle(Fieldwork.secondary)
             }
@@ -1719,7 +1738,7 @@ struct WalkVideosScreen: View {
     .navigationTitle("Walk-around video")
     .navigationBarTitleDisplayMode(.inline)
     .fullScreenCover(isPresented: $walking) {
-      WalkRecordScreen { url, track in
+      WalkRecordScreen(houseURL: store.houseURL) { url, track in
         walking = false
         if let url, let track { gotTracked(url, track) }
       }
