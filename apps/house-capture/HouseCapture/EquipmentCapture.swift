@@ -364,7 +364,7 @@ struct ScanObjectScreen: View {
 
   init(house: HouseProject) {
     self.house = house
-    _store = StateObject(wrappedValue: SiteStore(houseURL: house.url, fallbackName: house.name))
+    _store = StateObject(wrappedValue: SiteStore.shared(houseURL: house.url, fallbackName: house.name))
   }
 
   var body: some View {

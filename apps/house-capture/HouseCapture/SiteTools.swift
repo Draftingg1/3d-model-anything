@@ -430,6 +430,19 @@ final class SiteStore: ObservableObject {
 
   var folder: URL { SiteIO.folder(houseURL) }
 
+  /// One store per site, shared by every screen that has it open, so one screen can't save an older
+  /// copy over what another just added (hand drawings, readings, measurements). Build 40 fix.
+  private final class WeakRef { weak var store: SiteStore?; init(_ s: SiteStore) { store = s } }
+  private static var liveStores: [String: WeakRef] = [:]
+  static func shared(houseURL: URL, fallbackName: String) -> SiteStore {
+    let key = houseURL.standardizedFileURL.path
+    if let s = liveStores[key]?.store { return s }
+    let s = SiteStore(houseURL: houseURL, fallbackName: fallbackName)
+    liveStores = liveStores.filter { $0.value.store != nil }
+    liveStores[key] = WeakRef(s)
+    return s
+  }
+
   /// re-read the site file (another screen may have added hand drawings since this one opened)
   func reload() {
     var s = SiteIO.load(houseURL)
@@ -908,7 +921,7 @@ struct SiteHubScreen: View {
   init(house: HouseProject, part: SiteHubPart = .all) {
     self.house = house
     self.part = part
-    _store = StateObject(wrappedValue: SiteStore(houseURL: house.url, fallbackName: house.name))
+    _store = StateObject(wrappedValue: SiteStore.shared(houseURL: house.url, fallbackName: house.name))
   }
 
   private func shows(_ parts: SiteHubPart...) -> Bool { part == .all || parts.contains(part) }

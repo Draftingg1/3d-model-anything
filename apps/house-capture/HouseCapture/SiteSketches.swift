@@ -384,9 +384,11 @@ struct HandDrawingsCard: View {
   let areaName: String
   @State private var open: SiteSketch?
   @State private var deleting: SiteSketch?
+  @State private var renaming: SiteSketch?
+  @State private var newTitle = ""
 
   init(house: HouseProject, areaID: String, areaName: String) {
-    _store = StateObject(wrappedValue: SiteStore(houseURL: house.url, fallbackName: house.name))
+    _store = StateObject(wrappedValue: SiteStore.shared(houseURL: house.url, fallbackName: house.name))
     self.areaID = areaID
     self.areaName = areaName
   }
@@ -414,11 +416,12 @@ struct HandDrawingsCard: View {
         Button { open = s } label: { SketchRow(sketch: s, folder: store.folder) }
           .buttonStyle(.plain)
           .contextMenu {
+            Button("Rename") { newTitle = s.title; renaming = s }
             Button("Delete", role: .destructive) { deleting = s }
           }
       }
       if list.contains(where: { $0.area != areaID }) {
-        Text("Drawings from other areas are listed too. Press and hold one to delete it.").font(.caption2).foregroundStyle(Fieldwork.secondary)
+        Text("Drawings from other areas are listed too. Press and hold one to rename or delete it.").font(.caption2).foregroundStyle(Fieldwork.secondary)
       }
     }
     .padding(14).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
@@ -442,6 +445,18 @@ struct HandDrawingsCard: View {
         }
         deleting = nil
       }
+    }
+    .alert("Rename drawing", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+      TextField("e.g. Pump room plan", text: $newTitle)
+      Button("Save") {
+        store.reload()
+        if let r = renaming, var l = store.site.sketches, let i = l.firstIndex(where: { $0.id == r.id }) {
+          let t = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !t.isEmpty { l[i].title = t; store.site.sketches = l; store.save() }
+        }
+        renaming = nil
+      }
+      Button("Cancel", role: .cancel) { renaming = nil }
     }
     .alert("Couldn't save", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
       Button("OK") { store.error = nil }

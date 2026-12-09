@@ -419,7 +419,8 @@ struct HouseScreen: View {
     }
     house = h
     backup = SiteBackup.status(h)
-    let store = SiteStore(houseURL: h.url, fallbackName: h.name)
+    let store = SiteStore.shared(houseURL: h.url, fallbackName: h.name)
+    store.reload()
     siteStore = store
     let site = store.site
     let snapshot = h
