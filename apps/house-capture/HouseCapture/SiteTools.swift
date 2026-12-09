@@ -908,6 +908,9 @@ struct SiteHubScreen: View {
   @State private var mentions: [ToMeasure] = []
   @State private var measured: [MeasuredOpening] = []
   @State private var scanningObject = false
+  /// build 43: "Still needed" count, worked out once when the tab opens (not on every redraw)
+  @State private var stillOpen = 0
+  @State private var appearTick = 0
   @State private var busyText = "Making the PDF…"
   @State private var pickingOffice = false
   @State private var officeName = OfficeTarget.name
@@ -952,7 +955,7 @@ struct SiteHubScreen: View {
         NavigationLink {
           StillNeededScreen(house: house, store: store)
         } label: {
-          let n = StillNeeded.openCount(house: house, site: store.site)
+          let n = stillOpen
           Label {
             VStack(alignment: .leading, spacing: 2) {
               Text("Still needed").font(.headline)
@@ -1084,7 +1087,7 @@ struct SiteHubScreen: View {
             VStack(alignment: .leading, spacing: 2) {
               HStack(spacing: 6) {
                 Text("Send to office").font(.headline)
-                let open = StillNeeded.openCount(house: house, site: store.site)
+                let open = stillOpen
                 if open > 0 {
                   Text("\(open) still needed").font(.caption2.weight(.bold)).foregroundStyle(.white)
                     .padding(.horizontal, 6).padding(.vertical, 2).background(Color.orange, in: Capsule())
@@ -1165,7 +1168,12 @@ struct SiteHubScreen: View {
     .onChange(of: store.site.jobNumber) { _, _ in store.save() }
     .onChange(of: store.site.siteName) { _, _ in store.save() }
     .onChange(of: store.site.client) { _, _ in store.save() }
+    .task(id: "\(store.site.items.count)-\(appearTick)") {
+      let h = house, site = store.site
+      stillOpen = await Task.detached(priority: .utility) { StillNeeded.openCount(house: h, site: site) }.value
+    }
     .onAppear {
+      appearTick += 1
       if shows(.measure, .report) {
         levels = SiteLevels.all(house)
         mentions = OpeningChecklist.mentions(house.url)

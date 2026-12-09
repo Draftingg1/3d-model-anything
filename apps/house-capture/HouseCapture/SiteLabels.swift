@@ -659,7 +659,7 @@ enum StillNeeded {
   }
 
   /// open lines for the Send badge (quick rules now + saved mesh findings)
-  @MainActor static func openCount(house: HouseProject, site: SiteFile) -> Int {
+  static func openCount(house: HouseProject, site: SiteFile) -> Int {
     let labels = SiteLabelsFile.load(house.url)
     let lines = merge(old: StillNeededFile.load(house.url), now: quick(house: house, site: site, labels: labels), meshRulesRun: false)
     return lines.filter { $0.status == "open" }.count
