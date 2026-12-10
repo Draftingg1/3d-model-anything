@@ -1224,7 +1224,7 @@ struct SiteHubScreen: View {
       Text(title).font(.subheadline.weight(on ? .semibold : .regular))
         .foregroundStyle(on ? Color.white : (warn ? Fieldwork.amber : Fieldwork.ink))
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(on ? Fieldwork.navy : Color.white, in: Capsule())
+        .background(on ? Fieldwork.navy : Fieldwork.card, in: Capsule())
         .overlay(Capsule().strokeBorder(on ? Color.clear : Fieldwork.rule))
     }
     .buttonStyle(.plain)

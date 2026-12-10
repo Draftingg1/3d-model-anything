@@ -5,28 +5,44 @@ import simd
 /// Clarity Site style (Dec 2026 redesign): navy header, white cards on light paper, one accent per meaning.
 /// Mock-ups: claude.ai artifact "Clarity Site app – new look mock-ups".
 enum Fieldwork {
-  static let paper = Color(red: 0.961, green: 0.969, blue: 0.980)      // #F5F7FA
-  static let ink = Color(red: 0.059, green: 0.090, blue: 0.165)        // #0F172A
-  static let secondary = Color(red: 0.278, green: 0.333, blue: 0.412)  // #475569
-  static let navy = Color(red: 0.118, green: 0.227, blue: 0.373)       // #1E3A5F headers, main buttons
-  static let blue = Color(red: 0.196, green: 0.341, blue: 0.549)       // #32578C links, selected
-  static let green = Color(red: 0.016, green: 0.471, blue: 0.341)      // #047857 done / good
-  static let amber = Color(red: 0.706, green: 0.325, blue: 0.035)      // #B45309 partly done
-  static let red = Color(red: 0.725, green: 0.110, blue: 0.110)        // #B91C1C missing
-  static let headerText = Color(red: 0.749, green: 0.816, blue: 0.902) // #BFD0E6 eyebrows on navy
+  // build 44: every colour has a light (Sun mode) and a dark (default) value
+  private static func dyn(_ l: UInt32, _ d: UInt32, _ a: CGFloat = 1) -> Color {
+    Color(UIColor { t in t.userInterfaceStyle == .dark ? hex(d, a) : hex(l, a) })
+  }
+  private static func hex(_ v: UInt32, _ a: CGFloat = 1) -> UIColor {
+    UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: a)
+  }
+  static let paper = dyn(0xF5F7FA, 0x0B1220)
+  static let card = dyn(0xFFFFFF, 0x16213A)
+  static let ink = dyn(0x0F172A, 0xE6EDF7)
+  static let secondary = dyn(0x475569, 0x9FB0CC)
+  /// main buttons and tags (white text on it)
+  static let navy = dyn(0x1E3A5F, 0x1F6FB0)
+  /// header bars (navy in Sun mode, page colour in dark)
+  static let header = dyn(0x1E3A5F, 0x0B1220)
+  static let blue = dyn(0x32578C, 0x38BDF8)
+  static let green = dyn(0x047857, 0x4ADE80)
+  static let amber = dyn(0xB45309, 0xFBBF24)
+  static let red = dyn(0xB91C1C, 0xF87171)
+  static let headerText = dyn(0xBFD0E6, 0x9FB0CC)
   static let mint = Color(red: 0.431, green: 0.906, blue: 0.718)       // #6EE7B7 "good" on dark
-  static let glass = Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.82) // dark panels over the camera
+  static let glass = Color(red: 0.043, green: 0.071, blue: 0.125).opacity(0.85) // dark panels over the camera
   /// main accent (name kept for the scan code)
   static let orange = navy
-  static let rule = Color(red: 0.894, green: 0.906, blue: 0.922)       // #E4E7EB
-  static let uiPaper = UIColor(red: 0.961, green: 0.969, blue: 0.980, alpha: 1)
+  static let rule = dyn(0xE4E7EB, 0x22304D)
+  static let uiPaper = UIColor { t in t.userInterfaceStyle == .dark ? hex(0x0B1220) : hex(0xF5F7FA) }
+}
+
+/// Sun mode: high-contrast light for bright sun; dark is the default
+enum ClarityTheme {
+  static let key = "sunMode"
 }
 
 /// white card: 14 pt corners, faint shadow
 struct ClarityCard: ViewModifier {
   func body(content: Content) -> some View {
     content
-      .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .background(Fieldwork.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       .shadow(color: Fieldwork.ink.opacity(0.07), radius: 1.5, x: 0, y: 1)
   }
 }
@@ -39,7 +55,7 @@ extension View {
   }
   /// navy navigation bar with white title and buttons (home and site screens)
   func clarityNavyBar() -> some View {
-    self.toolbarBackground(Fieldwork.navy, for: .navigationBar)
+    self.toolbarBackground(Fieldwork.header, for: .navigationBar)
       .toolbarBackground(.visible, for: .navigationBar)
       .toolbarColorScheme(.dark, for: .navigationBar)
   }
@@ -89,9 +105,9 @@ struct ClarityTileButtonStyle: ButtonStyle {
       .font(.body.weight(.semibold))
       .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
       .padding(.horizontal, 14)
-      .foregroundStyle(filled ? Color.white : Fieldwork.navy)
-      .background(filled ? Fieldwork.navy : Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Fieldwork.navy, lineWidth: filled ? 0 : 1.5))
+      .foregroundStyle(filled ? Color.white : Fieldwork.blue)
+      .background(filled ? Fieldwork.navy : Fieldwork.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Fieldwork.blue, lineWidth: filled ? 0 : 1.5))
       .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
   }
 }

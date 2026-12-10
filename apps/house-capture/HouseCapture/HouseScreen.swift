@@ -13,7 +13,7 @@ enum SiteTab: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .site: return "Site"
-    case .equipment: return "Equipment"
+    case .equipment: return "Register"
     case .measure: return "Measure"
     case .video: return "Video"
     case .report: return "Report"
@@ -166,6 +166,7 @@ struct HouseScreen: View {
       VStack(alignment: .leading, spacing: 0) {
         siteHeader(house)
         LazyVStack(alignment: .leading, spacing: 14) {
+          stepsCard(house)
           checklistCard(house)
           HStack(spacing: 10) {
             Button { onCapture(house.id, nil, nil, nil) } label: {
@@ -268,7 +269,7 @@ struct HouseScreen: View {
       }
     }
     .padding(.top, 4)
-    .background(Color.white.ignoresSafeArea(edges: .bottom))
+    .background(Fieldwork.card.ignoresSafeArea(edges: .bottom))
     .overlay(alignment: .top) { Rectangle().fill(Fieldwork.rule).frame(height: 0.5) }
   }
 
@@ -288,7 +289,7 @@ struct HouseScreen: View {
     }
     .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 20)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Fieldwork.navy)
+    .background(Fieldwork.header)
   }
 
   @ViewBuilder private func headerChips(_ house: HouseProject, _ site: SiteFile?) -> some View {
@@ -302,6 +303,55 @@ struct HouseScreen: View {
   }
 
   /// "Before you leave": how much of the checklist is done and what is still missing
+  /// build 44: the site in four steps, each with its live count; the first one not done is blue
+  @ViewBuilder private func stepsCard(_ house: HouseProject) -> some View {
+    let labels = SiteLabelsFile.load(house.url)
+    let open = StillNeededFile.load(house.url).filter { $0.status == "open" }.count
+    let sent = OfficeQueue.shared.sent[house.id]
+    let items = siteStore?.site.items.count ?? 0
+    let unlabelled = StillNeededFile.load(house.url).filter { $0.status == "open" && $0.rule == 5 }.count
+    let missingTape = labels.filter { !$0.missingTape.isEmpty }.count
+    let done = [!house.rooms.isEmpty, !labels.isEmpty || items > 0, !house.rooms.isEmpty && open == 0, sent != nil]
+    let current = done.firstIndex(of: false)
+    VStack(spacing: 0) {
+      Button { onCapture(house.id, nil, nil, nil) } label: {
+        stepRow(1, "Scan", house.rooms.isEmpty ? "No areas yet" : "\(house.rooms.count) area\(house.rooms.count == 1 ? "" : "s") · \(house.sessions.count) scan\(house.sessions.count == 1 ? "" : "s")", done[0], current == 0)
+      }.disabled(!CaptureController.isSupported)
+      Divider().overlay(Fieldwork.rule)
+      NavigationLink { if let siteStore { StillNeededScreen(house: house, store: siteStore) } } label: {
+        stepRow(2, "Label & tape", "\(labels.count) labelled" + (unlabelled > 0 ? " · \(unlabelled) unlabelled" : "") + (missingTape > 0 ? " · \(missingTape) tape missing" : ""), done[1], current == 1)
+      }
+      Divider().overlay(Fieldwork.rule)
+      NavigationLink { if let siteStore { StillNeededScreen(house: house, store: siteStore) } } label: {
+        stepRow(3, "Still needed", open == 0 ? "Nothing open" : "\(open) open", done[2], current == 2)
+      }
+      Divider().overlay(Fieldwork.rule)
+      Button { tab = .report } label: {
+        stepRow(4, "Send to office", sent.map { "Last sent \($0.formatted(.dateTime.day().month(.abbreviated).hour().minute()))" } ?? "Not sent yet", done[3], current == 3)
+      }
+    }
+    .buttonStyle(.plain)
+    .clarityCard()
+  }
+
+  private func stepRow(_ n: Int, _ title: String, _ sub: String, _ done: Bool, _ now: Bool) -> some View {
+    HStack(spacing: 12) {
+      ZStack {
+        Circle().fill(done ? Fieldwork.green : now ? Fieldwork.navy : Fieldwork.rule)
+        if done { Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundStyle(.white) }
+        else { Text("\(n)").font(.subheadline.weight(.bold)).foregroundStyle(now ? .white : Fieldwork.secondary) }
+      }.frame(width: 32, height: 32)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.headline).foregroundStyle(Fieldwork.ink)
+        Text(sub).font(.footnote).foregroundStyle(Fieldwork.secondary).lineLimit(1)
+      }
+      Spacer(minLength: 4)
+      Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Fieldwork.secondary)
+    }
+    .padding(.horizontal, 14).frame(minHeight: 60)
+    .contentShape(Rectangle())
+  }
+
   @ViewBuilder private func checklistCard(_ house: HouseProject) -> some View {
     let done = checklist.filter(\.done).count
     let todo = checklist.filter { !$0.done }.map(\.title)

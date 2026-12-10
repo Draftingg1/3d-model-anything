@@ -52,11 +52,12 @@ struct HomeView: View {
     }
   }
 
+  @AppStorage(ClarityTheme.key) private var sunMode = false
+
   private var homeHeader: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("CLARITY INSTALLATIONS").font(.caption.weight(.semibold)).tracking(1.5).foregroundStyle(Fieldwork.headerText)
-      Text("Clarity Site").font(.largeTitle.weight(.bold)).foregroundStyle(.white)
-      Text("Pump stations, scanned and recorded.").font(.subheadline).foregroundStyle(Fieldwork.headerText)
+      Text("Sites").font(.largeTitle.weight(.bold)).foregroundStyle(sunMode ? Color.white : Fieldwork.ink)
       if !houses.isEmpty {
         HStack(spacing: 8) {
           Image(systemName: "magnifyingglass").foregroundStyle(Fieldwork.secondary)
@@ -68,14 +69,46 @@ struct HomeView: View {
               .accessibilityLabel("Clear search")
           }
         }
-        .padding(.horizontal, 12).frame(minHeight: 44)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12).frame(minHeight: 48)
+        .background(Fieldwork.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.top, 4)
       }
     }
-    .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 20)
+    .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 16)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Fieldwork.navy)
+    .background(Fieldwork.header)
+  }
+
+  /// the site you worked on last: open it or start scanning in one tap
+  private func carryOn(_ h: HouseProject) -> some View {
+    let info = siteInfo[h.id]
+    return VStack(alignment: .leading, spacing: 12) {
+      Text("CARRY ON").font(.caption.weight(.bold)).tracking(1).foregroundStyle(Fieldwork.blue)
+      HStack(spacing: 14) {
+        ClarityRing(fraction: info?.progress ?? 0, size: 62)
+        VStack(alignment: .leading, spacing: 3) {
+          if let job = info?.job, !job.isEmpty { Text(job).font(.caption.weight(.semibold)).foregroundStyle(Fieldwork.secondary) }
+          Text(h.name).font(.title3.weight(.bold)).foregroundStyle(Fieldwork.ink).lineLimit(2)
+          Text(info?.next ?? "").font(.subheadline).foregroundStyle(Fieldwork.secondary)
+        }
+        Spacer(minLength: 0)
+      }
+      HStack(spacing: 10) {
+        Button { path = [h.id] } label: {
+          Text("Open site").font(.body.weight(.bold)).frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(.white).background(Fieldwork.navy, in: RoundedRectangle(cornerRadius: 12))
+        }
+        Button { startCapture(houseID: h.id, zoneID: nil, newZone: nil) } label: {
+          Label("Scan now", systemImage: "viewfinder").font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(Fieldwork.ink).background(Fieldwork.rule, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .disabled(!CaptureController.isSupported)
+      }
+      .buttonStyle(.plain)
+    }
+    .padding(16)
+    .background(Fieldwork.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Fieldwork.blue.opacity(0.45), lineWidth: 1))
   }
 
   var body: some View {
@@ -92,13 +125,14 @@ struct HomeView: View {
                   .foregroundStyle(Fieldwork.secondary)
               }.padding(20).frame(maxWidth: .infinity, alignment: .leading).clarityCard()
             } else {
-              ClaritySectionLabel(text: query.isEmpty ? "Sites · \(houses.count)" : "Found · \(shownHouses.count)")
+              if query.isEmpty, let first = houses.first { carryOn(first) }
+              ClaritySectionLabel(text: query.isEmpty ? "All sites · \(houses.count)" : "Found · \(shownHouses.count)")
               if shownHouses.isEmpty {
                 Text("No site matches \"\(query)\".").foregroundStyle(Fieldwork.secondary).padding(.vertical, 8)
               }
               ForEach(Array(shownHouses.enumerated()), id: \.element.id) { i, house in
                 NavigationLink(value: house.id) {
-                  SiteCard(house: house, info: siteInfo[house.id], big: i == 0 && query.isEmpty)
+                  SiteCard(house: house, info: siteInfo[house.id], big: false)
                 }.buttonStyle(.plain)
                 .contextMenu {
                   Button("Delete site", systemImage: "trash", role: .destructive) { deleting = house }
@@ -118,6 +152,10 @@ struct HomeView: View {
         ToolbarItem(placement: .topBarLeading) {
           Button { importing = true } label: { Image(systemName: "square.and.arrow.down").frame(width: 44, height: 44) }
             .accessibilityLabel("Import area folder").disabled(working)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button { sunMode.toggle() } label: { Image(systemName: sunMode ? "moon.fill" : "sun.max.fill").frame(width: 44, height: 44) }
+            .accessibilityLabel(sunMode ? "Dark mode" : "Sun mode (bright light)")
         }
         ToolbarItem(placement: .topBarTrailing) {
           NavigationLink { AppHelpScreen() } label: { Image(systemName: "questionmark.circle").frame(width: 44, height: 44) }.accessibilityLabel("Help and privacy")
@@ -180,7 +218,7 @@ struct HomeView: View {
       }
     }
     .tint(Fieldwork.blue)
-    .preferredColorScheme(.light)
+    .preferredColorScheme(sunMode ? .light : .dark)
   }
 
   private func reload() {
@@ -191,7 +229,12 @@ struct HomeView: View {
     var info: [String: SiteCardInfo] = [:]
     for h in houses {
       let site = SiteIO.load(h.url)
-      info[h.id] = SiteCardInfo(job: site.jobNumber, items: site.items.count, backup: SiteBackup.status(h))
+      var i = SiteCardInfo(job: site.jobNumber, items: site.items.count, backup: SiteBackup.status(h))
+      i.open = StillNeededFile.load(h.url).filter { $0.status == "open" }.count
+      i.labels = SiteLabelsFile.load(h.url).count
+      i.sent = OfficeQueue.shared.sent[h.id]
+      i.scanned = !h.rooms.isEmpty
+      info[h.id] = i
     }
     siteInfo = info
     // `-house <id>`: open that house directly (screenshots, debugging)
@@ -261,6 +304,44 @@ struct SiteCardInfo {
   var job: String
   var items: Int
   var backup: (text: String, ok: Bool)
+  /// build 44: open "Still needed" lines (as last saved), labels, last sent to the office
+  var open: Int = 0
+  var labels: Int = 0
+  var sent: Date? = nil
+  var scanned = false
+
+  /// Scan → Label → Still needed → Send, as a fraction
+  var progress: Double {
+    var n = 0
+    if scanned { n += 1 }
+    if labels > 0 || items > 0 { n += 1 }
+    if scanned && open == 0 { n += 1 }
+    if sent != nil { n += 1 }
+    return Double(n) / 4
+  }
+  var next: String {
+    if !scanned { return "Next: scan the first area" }
+    if labels == 0 && items == 0 { return "Next: label what you scanned" }
+    if open > 0 { return "Next: \(open) still needed" }
+    if sent == nil { return "Next: send to office" }
+    return "Sent \(sent!.formatted(.dateTime.day().month(.abbreviated).hour().minute()))"
+  }
+}
+
+/// ring with a percentage in the middle
+struct ClarityRing: View {
+  let fraction: Double
+  var size: CGFloat = 48
+  var body: some View {
+    ZStack {
+      Circle().stroke(Fieldwork.rule, lineWidth: size / 9)
+      Circle().trim(from: 0, to: max(0.001, fraction)).stroke(fraction >= 1 ? Fieldwork.green : Fieldwork.blue, style: StrokeStyle(lineWidth: size / 9, lineCap: .round))
+        .rotationEffect(.degrees(-90))
+      Text("\(Int((fraction * 100).rounded()))%").font(.system(size: size * 0.26, weight: .bold)).monospacedDigit().foregroundStyle(Fieldwork.ink)
+    }
+    .frame(width: size, height: size)
+    .accessibilityLabel("\(Int(fraction * 100)) percent done")
+  }
 }
 
 /// one site on the home screen: the latest one big with its 3D thumbnail, the rest as rows
@@ -291,8 +372,7 @@ private struct SiteCard: View {
         .clarityCard()
       } else {
         HStack(spacing: 12) {
-          thumbnail.frame(width: 64, height: 56).background(Fieldwork.rule.opacity(0.6))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+          ClarityRing(fraction: info?.progress ?? 0, size: 46)
           VStack(alignment: .leading, spacing: 3) {
             if let job = info?.job, !job.isEmpty {
               Text(job).font(.caption.weight(.bold)).foregroundStyle(Fieldwork.blue)
@@ -302,6 +382,7 @@ private struct SiteCard: View {
             backupLine
           }
           Spacer(minLength: 4)
+          badge
           Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Fieldwork.secondary)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
@@ -318,6 +399,16 @@ private struct SiteCard: View {
     } else {
       Image(systemName: "building.2").font(.title2).foregroundStyle(Fieldwork.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  @ViewBuilder private var badge: some View {
+    if let i = info {
+      let (t, c): (String, Color) = i.open > 0 ? ("\(i.open) open", Fieldwork.amber) : i.sent != nil ? ("Sent", Fieldwork.green) : i.scanned ? ("Not sent", Fieldwork.red) : ("New", Fieldwork.secondary)
+      Text(t).font(.caption.weight(.bold)).foregroundStyle(c)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .overlay(Capsule().strokeBorder(c, lineWidth: 1))
+        .fixedSize()
     }
   }
 
